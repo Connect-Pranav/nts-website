@@ -11,7 +11,7 @@ import { sendNotice } from './telegram.mjs';
 
 export const KV_QUEUE_KEY = 'ig_reels/queue';
 const DEFAULT_IG_USER_ID = '17841420276355296';
-const DEFAULT_PUBLIC_ORIGIN = 'https://nts-website.pravanigroup.workers.dev';
+const DEFAULT_PUBLIC_ORIGIN = 'https://nts-website.aistudio09.workers.dev';
 const IG_GRAPH_HOST = 'https://graph.instagram.com';
 const FB_GRAPH_HOST = 'https://graph.facebook.com';
 const MAX_PROXY_TTL_SEC = 24 * 3600;
