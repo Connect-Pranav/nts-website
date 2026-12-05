@@ -264,6 +264,17 @@ const LABEL = {
   ig_reels_publish_now: 'IG Reel publish triggered',
   ig_reels_pause: 'IG Reels Autopilot paused',
   ig_reels_resume: 'IG Reels Autopilot resumed',
+  ytlink_status: 'MCP YT/Link Short health checked',
+  ytlink_scan_now: 'MCP YT/Link Short scanned YouTube & Drive',
+  ytlink_get_calendar: 'MCP YT/Link Short calendar read',
+  ytlink_get_brief: 'HAMSA brief retrieved',
+  ytlink_regenerate_brief: 'HAMSA brief regenerated',
+  ytlink_draft_linkedin: 'MAYA LinkedIn angle drafted',
+  ytlink_publish_now: 'MCP YT/Link Short job published',
+  ytlink_reschedule: 'MCP YT/Link Short job rescheduled',
+  ytlink_veto: 'MCP YT/Link Short job vetoed',
+  ytlink_pause: 'MCP YT/Link Short paused',
+  ytlink_resume: 'MCP YT/Link Short resumed',
 };
 
 /** Validate + run a tool; records a task and an activity line. */

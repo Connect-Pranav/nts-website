@@ -21,7 +21,7 @@ function authorized(env, request) {
 export function buildServer(env) {
   const server = new McpServer({ name: 'nts-brain', version: '1.0.0' }, { instructions: INSTRUCTIONS });
   for (const [name, t] of Object.entries(TOOLS)) {
-    server.registerTool(name, { description: t.description, inputSchema: t.input, annotations: { readOnlyHint: /^(?:nts|ig_reels)_(?:get|search|list|check)_/.test(name), destructiveHint: false, openWorldHint: /scan|youtube|deployment|tests|analytics|image|ig_reels_(?:publish|check)/.test(name) } }, async (args) => {
+    server.registerTool(name, { description: t.description, inputSchema: t.input, annotations: { readOnlyHint: /^(?:nts|ig_reels)_(?:get|search|list|check)_|^ytlink_(?:status|get_calendar|get_brief)$/.test(name), destructiveHint: false, openWorldHint: /scan|youtube|deployment|tests|analytics|image|ig_reels_(?:publish|check)|ytlink_(?:scan|publish|regenerate)/.test(name) } }, async (args) => {
       try {
         if (t.sensitive) {
           const task = await ops.createTask(env, { title: `${name} (requested via MCP)`, tool: name, args, status: 'waiting' });

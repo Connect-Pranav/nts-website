@@ -27,6 +27,7 @@ import {
   ShareNetwork,
 } from '@phosphor-icons/react';
 import type { Api } from './shared';
+import { YTLinkShortPanel } from './YTLinkShortPanel';
 import './YTShortsGenerator.css';
 
 export type ShortScene = {
@@ -185,7 +186,7 @@ const CURATED_TOPICS = [
 ];
 
 export function YTShortsGenerator({ api }: { api: Api }) {
-  const [activeTab, setActiveTab] = useState<'studio' | 'library' | 'calendar' | 'integrations'>('studio');
+  const [activeTab, setActiveTab] = useState<'studio' | 'library' | 'calendar' | 'integrations' | 'ytlink'>('studio');
   const [studioStep, setStudioStep] = useState<1 | 2 | 3 | 4 | 5 | 6>(1);
 
   // Studio Creation State
@@ -618,6 +619,10 @@ export function YTShortsGenerator({ api }: { api: Api }) {
         <button type="button" className={`shorts-tab-btn ${activeTab === 'integrations' ? 'active' : ''}`} onClick={() => setActiveTab('integrations')}>
           <GearSix size={18} />
           Automation & Integrations
+        </button>
+        <button type="button" className={`shorts-tab-btn ${activeTab === 'ytlink' ? 'active' : ''}`} onClick={() => setActiveTab('ytlink')}>
+          <ShareNetwork size={18} />
+          MCP YT/Link Short
         </button>
       </nav>
 
@@ -1428,6 +1433,9 @@ export function YTShortsGenerator({ api }: { api: Api }) {
           </div>
         </div>
       )}
+
+      {/* TAB 5: MCP YT/LINK SHORT ORCHESTRATOR */}
+      {activeTab === 'ytlink' && <YTLinkShortPanel api={api} />}
     </div>
   );
 }

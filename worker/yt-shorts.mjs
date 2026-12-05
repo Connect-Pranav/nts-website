@@ -9,6 +9,7 @@ import * as store from './store.mjs';
 import * as ops from './ops.mjs';
 import * as canva from './canva.mjs';
 import { generateImage } from './image.mjs';
+import { YTLINK_MCP_TOOLS } from './ytlink-short.mjs';
 
 const KV_SHORTS_KEY = 'yt_shorts/items';
 const KV_CALENDAR_KEY = 'yt_shorts/calendar';
@@ -761,4 +762,5 @@ export const SHORTS_MCP_TOOLS = {
     input: publishShortSchema,
     run: publishShort,
   },
+  ...YTLINK_MCP_TOOLS,
 };

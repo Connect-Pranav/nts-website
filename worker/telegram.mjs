@@ -157,7 +157,30 @@ export async function handleTelegramWebhook(env, request) {
   }
 
   const update = await request.json().catch(() => null);
-  if (!update || !update.callback_query) return json({ ok: true, ignored: true });
+  if (!update) return json({ ok: true, ignored: true });
+
+  // Handle /veto <jobId> command for MCP YT/Link Short & IG Reels Autopilot
+  const msgText = String(update.message?.text || '').trim();
+  const vetoMatch = msgText.match(/^\/veto(?:@\w+)?\s+([A-Za-z0-9_-]{2,80})$/i);
+  if (vetoMatch) {
+    const fromId = String(update.message?.from?.id || '');
+    const allowedAdmins = (env.TELEGRAM_ADMIN_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (allowedAdmins.length > 0 && !allowedAdmins.includes(fromId)) {
+      return json({ ok: true, unauthorized: true });
+    }
+    const jobId = vetoMatch[1];
+    try {
+      const { vetoJob } = await import('./ytlink-short.mjs');
+      const res = await vetoJob(env, jobId);
+      await sendNotice(env, `*MCP YT/Link Short* — Vetoed \`${jobId}\` (${res.channel}). It will not auto-publish.`);
+      return json({ ok: true, vetoed: jobId, channel: res.channel });
+    } catch (err) {
+      await sendNotice(env, `*MCP YT/Link Short* — Veto failed for \`${jobId}\`: ${err.message}`);
+      return json({ ok: false, error: err.message });
+    }
+  }
+
+  if (!update.callback_query) return json({ ok: true, ignored: true });
 
   const cb = update.callback_query;
   const fromId = String(cb.from?.id);

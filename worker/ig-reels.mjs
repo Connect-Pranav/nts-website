@@ -152,7 +152,7 @@ export async function updateItem(rawEnv, id, patch) {
     item.publishAtUTC = new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
   }
   if (patch.status !== undefined) {
-    if (!['queued', 'container_created', 'published', 'failed'].includes(patch.status)) {
+    if (!['queued', 'container_created', 'published', 'failed', 'vetoed'].includes(patch.status)) {
       throw new HttpError(400, 'Invalid status.');
     }
     item.status = patch.status;
@@ -617,7 +617,7 @@ export const IG_REELS_MCP_TOOLS = {
       id: z.string().min(2).max(60),
       caption: z.string().min(1).max(2200).optional(),
       publishAtUTC: z.string().min(10).max(50).optional(),
-      status: z.enum(['queued', 'container_created', 'published', 'failed']).optional(),
+      status: z.enum(['queued', 'container_created', 'published', 'failed', 'vetoed']).optional(),
       driveFileId: z.string().min(5).max(120).optional(),
       coverFileId: z.string().max(120).optional(),
     },

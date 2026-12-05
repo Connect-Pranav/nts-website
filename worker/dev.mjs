@@ -22,6 +22,9 @@ import * as twitter from './twitter.mjs';
 import * as ytShorts from './yt-shorts.mjs';
 import * as canva from './canva.mjs';
 import * as igReels from './ig-reels.mjs';
+import * as ytlink from './ytlink-short.mjs';
+import * as hamsa from './hamsa.mjs';
+import * as liVideo from './linkedin-video.mjs';
 import { TOOLS, callTool } from './tools.mjs';
 
 // Best-effort, per-isolate limits (no database needed). Cloudflare also rate-limits at the edge.
@@ -346,6 +349,46 @@ export async function handle(rawEnv, request, url, ctx) {
   const cExp = path.match(/^\/api\/dev\/canva\/export\/([a-z0-9_-]{4,60})$/);
   if (cExp && method === 'GET') {
     return json(await canva.getExportStatus(rawEnv, { exportId: cExp[1] }));
+  }
+
+  // MCP YT/Link Short (/api/dev/ytlink/*)
+  if (path === '/api/dev/ytlink/status' && method === 'GET') {
+    return json(await ytlink.getStatus(rawEnv));
+  }
+  if (path === '/api/dev/ytlink/scan' && method === 'POST') {
+    return json(await ytlink.scanNow(rawEnv));
+  }
+  if (path === '/api/dev/ytlink/calendar' && method === 'GET') {
+    return json(await ytlink.getCalendar(rawEnv, Number(url.searchParams.get('days') || 14)));
+  }
+  if (path === '/api/dev/ytlink/seed-briefs' && method === 'POST') {
+    return json(await ytlink.seedAllBriefsAndBackfill(rawEnv));
+  }
+  const ytBrReg = path.match(/^\/api\/dev\/ytlink\/brief\/([A-Za-z0-9_-]{3,40})\/regenerate$/);
+  if (ytBrReg && method === 'POST') {
+    return json(await ytlink.YTLINK_MCP_TOOLS.ytlink_regenerate_brief.run(rawEnv, { videoId: ytBrReg[1] }));
+  }
+  const ytBr = path.match(/^\/api\/dev\/ytlink\/brief\/([A-Za-z0-9_-]{3,40})$/);
+  if (ytBr && method === 'GET') {
+    return json(await ytlink.YTLINK_MCP_TOOLS.ytlink_get_brief.run(rawEnv, { videoId: ytBr[1] }));
+  }
+  if (path === '/api/dev/ytlink/draft' && method === 'POST') {
+    return json(await ytlink.YTLINK_MCP_TOOLS.ytlink_draft_linkedin.run(rawEnv, await body(request)));
+  }
+  const ytPub = path.match(/^\/api\/dev\/ytlink\/publish\/([A-Za-z0-9_-]{2,80})$/);
+  if (ytPub && method === 'POST') {
+    return json(await ytlink.publishJobNow(rawEnv, ytPub[1], url.origin));
+  }
+  const ytResch = path.match(/^\/api\/dev\/ytlink\/reschedule\/([A-Za-z0-9_-]{2,80})$/);
+  if (ytResch && method === 'POST') {
+    return json(await ytlink.rescheduleJob(rawEnv, ytResch[1], (await body(request))?.publishAtIST));
+  }
+  const ytVeto = path.match(/^\/api\/dev\/ytlink\/veto\/([A-Za-z0-9_-]{2,80})$/);
+  if (ytVeto && method === 'POST') {
+    return json(await ytlink.vetoJob(rawEnv, ytVeto[1]));
+  }
+  if (path === '/api/dev/ytlink/dry-run-video' && method === 'POST') {
+    return json(await liVideo.dryRunVideoUpload(rawEnv, (await body(request))?.driveFileId));
   }
 
   // Run an agent (with the Brain)

@@ -12,6 +12,7 @@ import * as igOAuth from './instagram.mjs';
 import * as xOAuth from './twitter.mjs';
 import * as ytShorts from './yt-shorts.mjs';
 import * as igReels from './ig-reels.mjs';
+import * as ytlink from './ytlink-short.mjs';
 import * as disha from './disha.mjs';
 import { withSettings } from './store.mjs';
 
@@ -129,6 +130,9 @@ async function socialHourly(env) {
 export default {
   // Cloudflare cron (free): the NTS agent team runs a cycle on autopilot
   async scheduled(event, env, ctx) {
+    if (event.cron === '*/5 * * * *') {
+      return ctx.waitUntil(ytlink.runJobRunner(env).catch((e) => console.log('[ytlink] runner:', e.message)));
+    }
     if (event.cron === '5 * * * *') {
       return ctx.waitUntil(Promise.all([
         liOAuth.scheduled(env),
@@ -136,8 +140,9 @@ export default {
         socialHourly(env),
         ytShorts.scheduled(env),
         igReels.scheduled(env).catch((e) => console.log('[ig-reels] cron:', e.message)),
+        ytlink.hourlyTick(env).catch((e) => console.log('[ytlink] hourly:', e.message)),
         env.DB ? import('./quiz-campaign.mjs').then(m => m.syncPublishStatus(env.DB, env)).catch(e => console.log('[quiz] hourly sync:', e.message)) : Promise.resolve()
-      ])); // hourly: due LinkedIn + X posts + new comments + quiz sync + scheduled shorts + IG reels
+      ])); // hourly: due LinkedIn + X posts + new comments + quiz sync + scheduled shorts + IG reels + MCP YT/Link Short
     }
     ctx.waitUntil(Promise.all([
       analytics.scheduled(env),
