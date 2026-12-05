@@ -41,6 +41,8 @@ export const SETTINGS = {
   CANVA_API_KEY: { label: 'Canva API Key / Access Token (from Canva Developer Portal)', secret: true, check: (v) => /^[\w.-]{10,500}$/.test(v) || 'invalid Canva API Key' },
   CANVA_CLIENT_ID: { label: 'Canva OAuth 2.0 Integration Client ID', secret: false, check: (v) => /^[\w.-]{8,100}$/.test(v) || 'invalid Canva Client ID' },
   CANVA_CLIENT_SECRET: { label: 'Canva OAuth 2.0 Integration Client Secret', secret: true, check: (v) => /^[\w.-]{10,120}$/.test(v) || 'looks incomplete' },
+  GDRIVE_API_KEY: { label: 'Google Drive API key (restricted to Google Drive API, for IG Reels media proxy)', secret: true, check: (v) => /^[A-Za-z0-9._-]{20,200}$/.test(v) || 'looks incomplete' },
+  REELS_SIGNING_KEY: { label: 'IG Reels proxy HMAC-SHA256 signing key (random 32+ chars)', secret: true, check: (v) => /^[\x21-\x7e]{16,200}$/.test(v) || 'at least 16 characters, no spaces' },
 };
 
 const kv = (env) => {

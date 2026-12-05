@@ -11,6 +11,7 @@ import * as liOAuth from './linkedin.mjs';
 import * as igOAuth from './instagram.mjs';
 import * as xOAuth from './twitter.mjs';
 import * as ytShorts from './yt-shorts.mjs';
+import * as igReels from './ig-reels.mjs';
 import * as disha from './disha.mjs';
 import { withSettings } from './store.mjs';
 
@@ -134,8 +135,9 @@ export default {
         xOAuth.scheduled(env),
         socialHourly(env),
         ytShorts.scheduled(env),
+        igReels.scheduled(env).catch((e) => console.log('[ig-reels] cron:', e.message)),
         env.DB ? import('./quiz-campaign.mjs').then(m => m.syncPublishStatus(env.DB, env)).catch(e => console.log('[quiz] hourly sync:', e.message)) : Promise.resolve()
-      ])); // hourly: due LinkedIn + X posts + new comments + quiz sync + scheduled shorts
+      ])); // hourly: due LinkedIn + X posts + new comments + quiz sync + scheduled shorts + IG reels
     }
     ctx.waitUntil(Promise.all([
       analytics.scheduled(env),
@@ -150,6 +152,10 @@ export default {
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/api/public/intro') return cached(url, ctx, async () => latestVideo(await withSettings(env)));
     if (request.method === 'GET' && url.pathname === '/api/public/youtube') return cached(url, ctx, async () => channelVideos(await withSettings(env)));
+    const reelProxy = url.pathname.match(/^\/api\/public\/reel\/([A-Za-z0-9_-]{2,80})\.mp4$/);
+    if (reelProxy) return igReels.handleProxy(env, request, url, 'video', reelProxy[1]);
+    const coverProxy = url.pathname.match(/^\/api\/public\/reel-cover\/([A-Za-z0-9_-]{2,80})\.jpg$/);
+    if (coverProxy) return igReels.handleProxy(env, request, url, 'cover', coverProxy[1]);
     if (url.pathname === '/api/ig/callback' && request.method === 'GET') {
       try {
         return await igOAuth.callback(env, url);

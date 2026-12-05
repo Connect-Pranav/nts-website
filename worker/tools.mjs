@@ -17,6 +17,7 @@ import { generateImage } from './image.mjs';
 import { AGENTS, DEPARTMENTS, agentById } from './team.mjs';
 import { SHORTS_MCP_TOOLS } from './yt-shorts.mjs';
 import { CANVA_MCP_TOOLS } from './canva.mjs';
+import { IG_REELS_MCP_TOOLS } from './ig-reels.mjs';
 
 async function runAgent(rawEnv, agentId, task) {
   const agent = agentById(agentId);
@@ -222,6 +223,7 @@ export const TOOLS = {
   },
   ...SHORTS_MCP_TOOLS,
   ...CANVA_MCP_TOOLS,
+  ...IG_REELS_MCP_TOOLS,
 };
 
 export const toolNames = Object.keys(TOOLS);
@@ -257,6 +259,11 @@ const LABEL = {
   canva_export_video: 'Canva video export initiated',
   canva_get_export_status: 'Canva export status retrieved',
   canva_generate_video_spec: 'Canva video spec generated',
+  ig_reels_add_item: 'IG Reel queued',
+  ig_reels_update_item: 'IG Reel updated',
+  ig_reels_publish_now: 'IG Reel publish triggered',
+  ig_reels_pause: 'IG Reels Autopilot paused',
+  ig_reels_resume: 'IG Reels Autopilot resumed',
 };
 
 /** Validate + run a tool; records a task and an activity line. */

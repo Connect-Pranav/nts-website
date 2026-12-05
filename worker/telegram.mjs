@@ -93,6 +93,28 @@ export async function testTelegram(env, customChatId) {
   return { ok: true, messageId: data.result?.message_id };
 }
 
+/** Send a concise operational notification to the configured Telegram admin chat (non-throwing helper). */
+export async function sendNotice(env, text, fetchImpl = fetch) {
+  const token = env?.TELEGRAM_BOT_TOKEN;
+  const chatId = env?.TELEGRAM_CHAT_ID;
+  if (!token || !chatId) return { skipped: true, reason: 'Telegram bot not configured.' };
+  try {
+    const res = await fetchImpl(`${TELEGRAM_API_BASE}${token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: String(text || '').slice(0, 4000),
+        parse_mode: 'Markdown',
+      }),
+    });
+    const d = await res.json().catch(() => ({}));
+    return { ok: res.ok && Boolean(d.ok), messageId: d.result?.message_id || null };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
 /** Dispatch an approval request message with inline action buttons to Telegram */
 export async function sendApprovalRequest(env, item) {
   const token = env.TELEGRAM_BOT_TOKEN;

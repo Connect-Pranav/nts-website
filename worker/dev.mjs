@@ -21,6 +21,7 @@ import * as telegram from './telegram.mjs';
 import * as twitter from './twitter.mjs';
 import * as ytShorts from './yt-shorts.mjs';
 import * as canva from './canva.mjs';
+import * as igReels from './ig-reels.mjs';
 import { TOOLS, callTool } from './tools.mjs';
 
 // Best-effort, per-isolate limits (no database needed). Cloudflare also rate-limits at the edge.
@@ -154,6 +155,29 @@ export async function handle(rawEnv, request, url, ctx) {
   if (path === '/api/dev/instagram/connect' && method === 'POST') return json(await ig.start(rawEnv, url.origin));
   if (path === '/api/dev/instagram' && method === 'DELETE') return json(await ig.disconnect(rawEnv));
   if (path === '/api/dev/instagram/analytics' && method === 'GET') return json(await ig.analytics(rawEnv));
+
+  // IG Reels Autopilot
+  if (path === '/api/dev/ig-reels/queue' && method === 'GET') {
+    return json({ queue: await igReels.getQueue(rawEnv), ops: await ops.getOps(rawEnv) });
+  }
+  if (path === '/api/dev/ig-reels/health' && method === 'GET') {
+    return json(await igReels.checkToken(rawEnv, url.origin));
+  }
+  if (path === '/api/dev/ig-reels/item' && method === 'POST') {
+    return json({ item: await igReels.addItem(rawEnv, await body(request)) });
+  }
+  const igReelsPatch = path.match(/^\/api\/dev\/ig-reels\/item\/([A-Za-z0-9_-]{2,60})$/);
+  if (igReelsPatch && method === 'PATCH') {
+    return json({ item: await igReels.updateItem(rawEnv, igReelsPatch[1], await body(request)) });
+  }
+  const igReelsPub = path.match(/^\/api\/dev\/ig-reels\/publish\/([A-Za-z0-9_-]{2,60})$/);
+  if (igReelsPub && method === 'POST') {
+    return json(await igReels.publishNow(rawEnv, igReelsPub[1], url.origin));
+  }
+  const igReelsProxy = path.match(/^\/api\/dev\/ig-reels\/test-proxy\/([A-Za-z0-9_-]{2,60})$/);
+  if (igReelsProxy && method === 'POST') {
+    return json(await igReels.testProxyForItem(rawEnv, igReelsProxy[1], url.origin));
+  }
   if (path === '/api/dev/linkedin' && method === 'GET') return json(await li.status(rawEnv, url.origin));
   if (path === '/api/dev/linkedin/connect' && method === 'POST') return json(await li.start(rawEnv, url.origin));
   if (path === '/api/dev/linkedin/DELETE' || (path === '/api/dev/linkedin' && method === 'DELETE')) return json(await li.disconnect(rawEnv));

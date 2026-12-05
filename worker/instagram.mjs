@@ -9,7 +9,7 @@ import * as ops from './ops.mjs';
 
 const G = 'https://graph.instagram.com';
 const FB = 'https://graph.facebook.com';
-const SCOPES = ['instagram_business_basic', 'instagram_business_manage_comments', 'instagram_business_manage_insights'];
+const SCOPES = ['instagram_business_basic', 'instagram_business_content_publish', 'instagram_business_manage_comments', 'instagram_business_manage_insights'];
 export const redirectUri = (origin) => `${origin}/api/ig/callback`;
 
 async function call(token, path, params = {}, init = {}, fetchImpl = fetch, host = G) {
