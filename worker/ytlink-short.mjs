@@ -19,7 +19,7 @@ export const KV_META = 'ytlink/meta';
 export const DRIVE_FINAL_VIDEOS_FOLDER = '1iPltnBqBuVtjViP7ONSmf_q8l0_Bgv7J';
 export const YT_SHORTS_PLAYLIST = 'UUSHqixOpHN_JHVwo6KWbnrf9g';
 export const YT_UPLOADS_PLAYLIST = 'UUqixOpHN_JHVwo6KWbnrf9g';
-const DEFAULT_ORIGIN = 'https://nts-website.aistudio09.workers.dev';
+const DEFAULT_ORIGIN = 'https://nts-website.pravanigroup.workers.dev';
 const IST_OFFSET_MS = 5.5 * 3600_000;
 
 export const EXISTING_TEN_SHORTS = [

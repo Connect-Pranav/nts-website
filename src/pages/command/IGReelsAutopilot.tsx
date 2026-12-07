@@ -122,6 +122,20 @@ export function IGReelsAutopilot({ api }: { api: Api }) {
     loadAll();
   }, [loadAll]);
 
+  const seedTenReels = async () => {
+    setBusyId('seed');
+    setNotice(null);
+    try {
+      const res = await api<{ count: number }>('/api/dev/ig-reels/seed', { method: 'POST', body: '{}' });
+      setNotice({ text: `Loaded ${res.count} approved IG Reels into queue!`, tone: 'ok' });
+      await loadAll();
+    } catch (err: any) {
+      setNotice({ text: err.message || 'Seed failed.', tone: 'bad' });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const togglePause = async () => {
     setBusyId('ops');
     setNotice(null);
@@ -205,6 +219,9 @@ export function IGReelsAutopilot({ api }: { api: Api }) {
           Zero-cost automated Reels pipeline for <b>@nikhil_techstudio</b> · Streams faststart H.264/AAC MP4s from Google Drive via signed proxy URLs · Pre-approved 10-video schedule (Mon–Thu).
         </p>
         <div style={{ display: 'flex', gap: 8 }}>
+          <button type="button" className="dx-btn" onClick={seedTenReels} disabled={busyId === 'seed'}>
+            <Rocket size={15} /> {busyId === 'seed' ? 'Seeding…' : 'Seed 10 Reels'}
+          </button>
           <button type="button" className="dx-btn" onClick={loadAll} disabled={loading}>
             <ArrowsClockwise size={15} /> Refresh
           </button>

@@ -163,6 +163,9 @@ export async function handle(rawEnv, request, url, ctx) {
   if (path === '/api/dev/ig-reels/queue' && method === 'GET') {
     return json({ queue: await igReels.getQueue(rawEnv), ops: await ops.getOps(rawEnv) });
   }
+  if (path === '/api/dev/ig-reels/seed' && method === 'POST') {
+    return json(await igReels.seedApprovedTen(rawEnv));
+  }
   if (path === '/api/dev/ig-reels/health' && method === 'GET') {
     return json(await igReels.checkToken(rawEnv, url.origin));
   }
