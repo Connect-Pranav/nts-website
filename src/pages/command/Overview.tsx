@@ -59,36 +59,6 @@ function greeting() {
   return h < 5 ? 'Working late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
 }
 
-function Mountains() {
-  return (
-    <svg className="ov-hero__art" viewBox="0 0 800 260" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
-      <defs>
-        <radialGradient id="ovSun" cx="62%" cy="58%" r="45%">
-          <stop offset="0" stopColor="#ffe3a3" stopOpacity="0.95" />
-          <stop offset="0.25" stopColor="#e9c77d" stopOpacity="0.5" />
-          <stop offset="1" stopColor="#0a3c43" stopOpacity="0" />
-        </radialGradient>
-        <linearGradient id="ovM1" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#1d6a70" />
-          <stop offset="1" stopColor="#0a3c43" />
-        </linearGradient>
-        <linearGradient id="ovM2" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#0f4d54" />
-          <stop offset="1" stopColor="#052329" />
-        </linearGradient>
-        <linearGradient id="ovM3" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#073139" />
-          <stop offset="1" stopColor="#03191d" />
-        </linearGradient>
-      </defs>
-      <rect width="800" height="260" fill="url(#ovSun)" />
-      <path d="M0 170 L90 120 L160 150 L250 80 L330 135 L420 70 L500 125 L560 95 L640 140 L720 100 L800 130 V260 H0Z" fill="url(#ovM1)" opacity="0.75" />
-      <path d="M0 200 L120 150 L210 185 L300 130 L390 180 L470 140 L560 175 L660 135 L800 180 V260 H0Z" fill="url(#ovM2)" />
-      <path d="M0 230 L140 195 L260 225 L380 190 L520 225 L640 200 L800 220 V260 H0Z" fill="url(#ovM3)" />
-    </svg>
-  );
-}
-
 function Spark({ points }: { points: number[] }) {
   if (points.length < 2) return <p className="ov-muted">Collecting daily snapshots: the chart fills in as the channel is refreshed (every 6 hours).</p>;
   const min = Math.min(...points);
@@ -146,24 +116,25 @@ export function OverviewPage({ api, go, owner }: { api: Api; go: Go; owner: stri
   return (
     <div className="ov">
       <div className="ov-main">
-        <section className="ov-hero">
-          <Mountains />
-          <div className="ov-hero__in">
-            <h1>
-              {greeting()}, {owner} <span aria-hidden="true">👋</span>
-            </h1>
-            <p>NTS COMMAND — One Brain. Many Specialists. One Business.</p>
+        <section className="nc-card sv-ops-head">
+          <div className="sv-ops-head__row">
+            <div>
+              <h1>Operations Overview · {owner}</h1>
+              <p className="ov-muted">
+                {greeting()} · {new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })} IST · SAMANVAYA active
+              </p>
+            </div>
             <div className="ov-modes" role="radiogroup" aria-label="Operating mode">
-              <span className="ov-dev">
-                <Code size={16} /> Dev Mode
-              </span>
+              <button type="button" className="dx-btn dx-btn--primary" onClick={() => go('samanvaya')}>
+                <Rocket size={15} /> SAMANVAYA Live
+              </button>
               {(['manual', 'assisted', 'autonomous'] as const).map((m) => (
-                <button key={m} type="button" role="radio" aria-checked={d.ops.mode === m} className={d.ops.mode === m ? 'on' : ''} onClick={() => setOps({ mode: m })} title={m === 'manual' ? 'Agents act only when you instruct them' : m === 'assisted' ? 'Team drafts on autopilot; you approve anything external' : 'Predefined workflows run automatically within approved policies'}>
-                  {m === 'manual' ? <UsersThree size={16} /> : m === 'assisted' ? <Sparkle size={16} /> : <Lightning size={16} />} {m[0].toUpperCase() + m.slice(1)}
+                <button key={m} type="button" role="radio" aria-checked={d.ops.mode === m} className={d.ops.mode === m ? 'on' : ''} onClick={() => setOps({ mode: m })}>
+                  {m[0].toUpperCase() + m.slice(1)}
                 </button>
               ))}
-              <button type="button" className={`ov-kill ${d.ops.paused ? 'on' : ''}`} onClick={() => setOps({ paused: !d.ops.paused })} title="Kill switch: pause all autonomous execution">
-                <Stop size={16} weight="fill" /> {d.ops.paused ? 'Paused · resume' : 'Pause all'}
+              <button type="button" className={`ov-kill ${d.ops.paused ? 'on' : ''}`} onClick={() => setOps({ paused: !d.ops.paused })}>
+                <Stop size={15} weight="fill" /> {d.ops.paused ? 'Paused · Resume' : 'Pause all'}
               </button>
             </div>
           </div>
@@ -222,11 +193,7 @@ export function OverviewPage({ api, go, owner }: { api: Api; go: Go; owner: stri
               ))}
             </div>
           </div>
-          <div className="ov-holo" aria-hidden="true">
-            <Brain size={110} weight="thin" />
-            <i />
-          </div>
-          <ul className="ov-steps" aria-label="How the Brain works">
+          <ul className="ov-steps" aria-label="Pipeline stages">
             {STEPS.map((s) => (
               <li key={s}>
                 <CheckCircle size={16} weight="fill" /> {s}

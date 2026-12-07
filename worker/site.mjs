@@ -13,6 +13,7 @@ import * as xOAuth from './twitter.mjs';
 import * as ytShorts from './yt-shorts.mjs';
 import * as igReels from './ig-reels.mjs';
 import * as ytlink from './ytlink-short.mjs';
+import * as samanvaya from './samanvaya.mjs';
 import * as disha from './disha.mjs';
 import { withSettings } from './store.mjs';
 
@@ -128,30 +129,22 @@ async function socialHourly(env) {
 }
 
 export default {
-  // Cloudflare cron (free): the NTS agent team runs a cycle on autopilot
+  // Cloudflare cron (free): SAMANVAYA "5 * * * *" (hh:35 IST hourly tick) and "30 10 * * *" (16:00 IST YouTube detection)
   async scheduled(event, env, ctx) {
-    if (event.cron === '*/5 * * * *') {
-      return ctx.waitUntil(ytlink.runJobRunner(env).catch((e) => console.log('[ytlink] runner:', e.message)));
+    if (event.cron === '30 10 * * *') {
+      return ctx.waitUntil(samanvaya.runYoutubeDetectionCron(env).catch((e) => console.log('[samanvaya] 16:00 IST detect:', e.message)));
     }
     if (event.cron === '5 * * * *') {
       return ctx.waitUntil(Promise.all([
+        samanvaya.runHourlyTick(env).catch((e) => console.log('[samanvaya] hourly:', e.message)),
         liOAuth.scheduled(env),
         xOAuth.scheduled(env),
         socialHourly(env),
         ytShorts.scheduled(env),
-        igReels.scheduled(env).catch((e) => console.log('[ig-reels] cron:', e.message)),
-        ytlink.hourlyTick(env).catch((e) => console.log('[ytlink] hourly:', e.message)),
         env.DB ? import('./quiz-campaign.mjs').then(m => m.syncPublishStatus(env.DB, env)).catch(e => console.log('[quiz] hourly sync:', e.message)) : Promise.resolve()
-      ])); // hourly: due LinkedIn + X posts + new comments + quiz sync + scheduled shorts + IG reels + MCP YT/Link Short
+      ]));
     }
-    ctx.waitUntil(Promise.all([
-      analytics.scheduled(env),
-      work.scheduled(env),
-      liOAuth.scheduled(env),
-      xOAuth.scheduled(env),
-      ytShorts.scheduled(env),
-      igOAuth.refresh(env).catch((e) => console.log('[instagram] refresh failed:', e.message))
-    ]));
+    ctx.waitUntil(samanvaya.runHourlyTick(env).catch((e) => console.log('[samanvaya] fallback cron:', e.message)));
   },
   async fetch(request, env, ctx) {
     const url = new URL(request.url);

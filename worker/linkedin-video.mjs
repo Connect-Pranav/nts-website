@@ -12,6 +12,9 @@ const RESTLI_HEADER = '2.0.0';
 const MAX_PARTS_PER_TICK = 10;
 
 export async function requireLinkedInAuth(rawEnv) {
+  if (rawEnv.NTS_KV && (await rawEnv.NTS_KV.get('pause:linkedin')) === 'true') {
+    throw new HttpError(409, 'LinkedIn publishing is paused (pause:linkedin=true).');
+  }
   const env = await store.withSettings(rawEnv);
   const meta = rawEnv.NTS_KV ? await rawEnv.NTS_KV.get('li/oauth/meta', 'json') : null;
   if (!env.LI_ACCESS_TOKEN || !meta?.sub) {

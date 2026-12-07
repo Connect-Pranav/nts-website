@@ -19,11 +19,12 @@ export const SETTINGS = {
   YT_CLIENT_ID: { label: 'YouTube sign-in: OAuth client ID (Web application) - lets the Community Manager post comment replies', secret: false, check: (v) => /^[\w-]+\.apps\.googleusercontent\.com$/.test(v) || 'should end with .apps.googleusercontent.com' },
   YT_CLIENT_SECRET: { label: 'YouTube sign-in: OAuth client secret', secret: true, check: (v) => /^[\w-]{20,80}$/.test(v) || 'looks incomplete (usually starts with GOCSPX-)' },
   YT_REFRESH_TOKEN: { label: 'YouTube channel sign-in (set by Connect YouTube)', secret: true, internal: true, check: (v) => /^[\w./-]{20,300}$/.test(v) || 'invalid token' },
-  IG_CONFIG_ID: { label: 'Instagram: Configuration ID (newer Meta apps: Instagram API → API setup with Unified login). With it, IG_APP_ID/IG_APP_SECRET are the Meta App ID and App secret (App settings → Basic)', secret: false, check: (v) => /^\d{6,25}$/.test(v) || 'should be the numeric Configuration ID' },
-  IG_USER_ID: { label: 'Instagram: account ID for unified login (Meta Business Suite → Instagram accounts → ID, starts with 1784)', secret: false, check: (v) => /^\d{10,25}$/.test(v) || 'should be the numeric Instagram account ID' },
-  IG_APP_ID: { label: 'Instagram: App ID (Meta App ID for unified login, or the Instagram App ID for Instagram login)', secret: false, check: (v) => /^\d{6,25}$/.test(v) || 'should be the numeric Instagram App ID' },
-  IG_APP_SECRET: { label: 'Instagram: App secret (Meta App secret for unified login, or the Instagram app secret)', secret: true, check: (v) => /^[a-f0-9]{16,64}$/i.test(v) || 'looks incomplete' },
-  IG_ACCESS_TOKEN: { label: 'Instagram access token (set by Connect Instagram, or paste a long-lived IGAA… token from the Meta dashboard)', secret: true, check: (v) => /^[\w.-]{40,600}$/.test(v) || 'looks incomplete (starts with IGAA)' },
+  IG_CONFIG_ID: { label: 'Instagram: optional Configuration ID (only if using Facebook Unified Login — leave blank for Instagram Login)', secret: false, check: (v) => /^\d{6,25}$/.test(v) || 'should be the numeric Configuration ID' },
+  IG_USER_ID: { label: 'Instagram: account ID (17841420276355296)', secret: false, check: (v) => /^\d{10,25}$/.test(v) || 'should be the numeric Instagram account ID' },
+  IG_APP_ID: { label: 'Instagram: App ID (Meta App / NTS IG Publisher App ID)', secret: false, check: (v) => /^\d{6,25}$/.test(v) || 'should be the numeric Instagram App ID' },
+  IG_APP_SECRET: { label: 'Instagram: App secret (App settings → Basic)', secret: true, check: (v) => /^[a-f0-9]{16,64}$/i.test(v) || 'looks incomplete' },
+  IG_ACCESS_TOKEN: { label: 'Instagram access token (paste 60-day IGAA… Instagram Login token or EAA… token — auto-detected)', secret: true, check: (v) => /^[\w.=+-]{30,800}$/.test(v) || 'looks incomplete (paste IGAA… or EAA… token)' },
+  X_MODE: { label: 'X publishing mode (api or simulate, default api)', secret: false, check: (v) => /^(api|simulate)$/.test(v) || 'must be api or simulate' },
   LI_CLIENT_ID: { label: 'LinkedIn app: Client ID (products: Sign In with LinkedIn using OpenID Connect + Share on LinkedIn)', secret: false, check: (v) => /^[A-Za-z0-9]{8,40}$/.test(v) || 'looks wrong (LinkedIn Client IDs are short letters/numbers)' },
   LI_CLIENT_SECRET: { label: 'LinkedIn app: Primary Client Secret', secret: true, check: (v) => /^[\w.=-]{10,120}$/.test(v) || 'looks incomplete' },
   LI_ACCESS_TOKEN: { label: 'LinkedIn sign-in (set by Connect LinkedIn)', secret: true, internal: true, check: (v) => /^[\w.=~+/-]{20,1000}$/.test(v) || 'invalid token' },
@@ -118,6 +119,21 @@ export async function saveSetting(env, body) {
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await cryptoKey(env), new TextEncoder().encode(value));
   stored[name] = { enc: b64(ct), iv: b64(iv), updatedAt: nowIso() };
   await store.put('settings', JSON.stringify(stored));
+  if (name === 'IG_ACCESS_TOKEN') {
+    const existingMeta = (await store.get('ig/meta', 'json')) || {};
+    const isFb = value.startsWith('EAA');
+    await store.put(
+      'ig/meta',
+      JSON.stringify({
+        ...existingMeta,
+        mode: isFb ? 'fb' : 'ig',
+        tokenType: isFb ? 'facebook_graph' : 'instagram_login',
+        host: isFb ? 'https://graph.facebook.com' : 'https://graph.instagram.com',
+        refreshedAt: nowIso(),
+        exp: isFb ? null : Date.now() + 60 * 86400_000,
+      })
+    );
+  }
   return listSettings(env);
 }
 
@@ -127,6 +143,21 @@ export async function deleteSetting(env, name) {
   const stored = (await store.get('settings', 'json')) || {};
   delete stored[name];
   await store.put('settings', JSON.stringify(stored));
+  if (name === 'IG_ACCESS_TOKEN') {
+    const existingMeta = (await store.get('ig/meta', 'json')) || {};
+    const isFb = value.startsWith('EAA');
+    await store.put(
+      'ig/meta',
+      JSON.stringify({
+        ...existingMeta,
+        mode: isFb ? 'fb' : 'ig',
+        tokenType: isFb ? 'facebook_graph' : 'instagram_login',
+        host: isFb ? 'https://graph.facebook.com' : 'https://graph.instagram.com',
+        refreshedAt: nowIso(),
+        exp: isFb ? null : Date.now() + 60 * 86400_000,
+      })
+    );
+  }
   return listSettings(env);
 }
 
@@ -149,7 +180,7 @@ Every piece of content ends with one clear call to action.`;
 export const DEFAULT_RULES = [
   'Never invent prices, numbers, results or testimonials; state clearly when data is unavailable instead of fabricating numbers or bracketed placeholders.',
   'Helpful first: no spam, no hard sell, no bulk or unsolicited DMs, no follow-for-follow or giveaway bait.',
-  'Nothing is posted or sent without owner approval.',
+  'Automated pipelines (SAMANVAYA, IG Reels, LinkedIn Mon/Wed, X/VARTA) run end-to-end without manual approval gates.',
 ];
 const MAX_RULES = 30;
 export const MEMORY_CATEGORIES = ['organization', 'brand', 'project', 'decision', 'execution', 'customer'];

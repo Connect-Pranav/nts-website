@@ -1,16 +1,22 @@
-// Instagram professional account (Business/Creator). Two Meta login flows are supported:
-// - "Instagram Login" (older apps): instagram.com/oauth, graph.instagram.com, 60-day token refreshed by cron.
-// - "Unified login" (newer apps, set IG_CONFIG_ID): Facebook Login for Business with a configuration,
-//   graph.facebook.com, system-user token that does not expire.
-// Reads account + post numbers and comments, and posts approved comment replies.
+// Instagram professional account (Business/Creator). Supports:
+// - "Instagram API with Instagram Login" (recommended, IGAA… tokens, host graph.instagram.com, 60-day token refreshed every 7d).
+// - Legacy "Unified/Facebook Login" fallback (EAA… tokens, graph.facebook.com).
 import { HttpError, nowIso } from './util.mjs';
 import * as store from './store.mjs';
 import * as ops from './ops.mjs';
+import { sendNotice } from './telegram.mjs';
 
 const G = 'https://graph.instagram.com';
 const FB = 'https://graph.facebook.com';
 const SCOPES = ['instagram_business_basic', 'instagram_business_content_publish', 'instagram_business_manage_comments', 'instagram_business_manage_insights'];
+const REFRESH_EVERY_MS = 7 * 86400_000;
 export const redirectUri = (origin) => `${origin}/api/ig/callback`;
+
+export function detectIgHost(tok = '', meta = {}) {
+  if (String(tok).startsWith('IG')) return { host: G, mode: 'ig', tokenType: 'instagram_login' };
+  if (String(tok).startsWith('EAA') || meta?.mode === 'fb') return { host: FB, mode: 'fb', tokenType: 'facebook_graph' };
+  return { host: G, mode: 'ig', tokenType: 'instagram_login' };
+}
 
 async function call(token, path, params = {}, init = {}, fetchImpl = fetch, host = G) {
   const u = new URL(`${host}${path}`);
@@ -31,31 +37,42 @@ async function token(rawEnv) {
   return env.IG_ACCESS_TOKEN;
 }
 
-/** Token + how to reach the account: Instagram-login token uses /me, unified-login token uses the IG user id. */
+/** Token + how to reach the account: IGAA… uses graph.instagram.com (/me), EAA… uses graph.facebook.com (/{igUserId}). */
 async function ctx(rawEnv) {
   const tok = await token(rawEnv);
   const meta = (rawEnv.NTS_KV && (await rawEnv.NTS_KV.get('ig/meta', 'json'))) || {};
-  if (meta.mode === 'fb') {
+  const { host, mode } = detectIgHost(tok, meta);
+  if (mode === 'fb') {
     const env = await store.withSettings(rawEnv);
     const id = meta.id || env.IG_USER_ID;
     if (!id) throw new HttpError(409, 'Instagram is signed in but the account id is missing: add IG_USER_ID in Settings.');
-    return { tok, host: FB, me: `/${id}`, meta: { ...meta, id } };
+    return { tok, host, me: `/${id}`, meta: { ...meta, mode, id } };
   }
-  return { tok, host: G, me: '/me', meta };
+  return { tok, host, me: '/me', meta: { ...meta, mode } };
 }
 
 export async function status(rawEnv, origin) {
   const env = await store.withSettings(rawEnv);
   let meta = (rawEnv.NTS_KV && (await rawEnv.NTS_KV.get('ig/meta', 'json'))) || null;
-  if (env.IG_ACCESS_TOKEN && !meta?.username && meta?.mode !== 'fb') {
-    // token pasted by hand: learn the username once
-    const me = await call(env.IG_ACCESS_TOKEN, '/me', { fields: 'user_id,username' }).catch(() => null);
+  const det = detectIgHost(env.IG_ACCESS_TOKEN || '', meta || {});
+  if (env.IG_ACCESS_TOKEN && !meta?.username && det.mode === 'ig') {
+    // token pasted by hand: learn the username once over graph.instagram.com
+    const me = await call(env.IG_ACCESS_TOKEN, '/me', { fields: 'user_id,username' }, {}, fetch, G).catch(() => null);
     if (me) {
-      meta = { id: me.user_id || me.id, username: me.username, exp: null, refreshedAt: null };
-      await rawEnv.NTS_KV.put('ig/meta', JSON.stringify(meta));
+      meta = { id: me.user_id || me.id, username: me.username, mode: 'ig', exp: meta?.exp || Date.now() + 60 * 86400_000, refreshedAt: meta?.refreshedAt || nowIso() };
+      if (rawEnv.NTS_KV) await rawEnv.NTS_KV.put('ig/meta', JSON.stringify(meta));
     }
   }
-  return { configured: Boolean(env.IG_APP_ID && env.IG_APP_SECRET), login: env.IG_CONFIG_ID ? 'unified' : 'instagram', connected: Boolean(env.IG_ACCESS_TOKEN), username: meta?.username ?? null, expiresAt: meta?.exp ? new Date(meta.exp).toISOString() : null, redirectUri: redirectUri(origin) };
+  return {
+    configured: Boolean(env.IG_APP_ID && env.IG_APP_SECRET),
+    login: det.tokenType === 'facebook_graph' && env.IG_CONFIG_ID ? 'unified' : 'instagram',
+    tokenType: env.IG_ACCESS_TOKEN ? det.tokenType : 'missing',
+    host: det.host,
+    connected: Boolean(env.IG_ACCESS_TOKEN),
+    username: meta?.username ?? null,
+    expiresAt: meta?.exp ? new Date(meta.exp).toISOString() : null,
+    redirectUri: redirectUri(origin),
+  };
 }
 
 export async function start(rawEnv, origin) {
@@ -156,16 +173,23 @@ export async function disconnect(rawEnv) {
   return { connected: false };
 }
 
-/** Cron: renew the long-lived token when it is older than 20 days (valid 60). */
+/** Cron: renew the 60-day Instagram Login token every 7 days. Alerts Telegram ONLY if refresh fails. */
 export async function refresh(rawEnv, fetchImpl = fetch) {
   const env = await store.withSettings(rawEnv);
   if (!env.IG_ACCESS_TOKEN || !rawEnv.NTS_KV) return null;
   const meta = (await rawEnv.NTS_KV.get('ig/meta', 'json')) || {};
-  if (meta.mode === 'fb') return null; // system-user token: nothing to refresh
-  if (meta.refreshedAt && Date.now() - Date.parse(meta.refreshedAt) < 20 * 86400_000) return null;
-  const r = await call(env.IG_ACCESS_TOKEN, '/refresh_access_token', { grant_type: 'ig_refresh_token' }, {}, fetchImpl);
-  await remember(rawEnv, r.access_token, r.expires_in, fetchImpl);
-  return true;
+  const det = detectIgHost(env.IG_ACCESS_TOKEN, meta);
+  if (det.mode === 'fb') return null; // system-user token: nothing to refresh
+  if (meta.refreshedAt && Date.now() - Date.parse(meta.refreshedAt) < REFRESH_EVERY_MS) return null;
+  try {
+    const r = await call(env.IG_ACCESS_TOKEN, '/refresh_access_token', { grant_type: 'ig_refresh_token' }, {}, fetchImpl, G);
+    await remember(rawEnv, r.access_token, r.expires_in, fetchImpl);
+    return true;
+  } catch (err) {
+    await ops.log(rawEnv, 'error', `Instagram token 7-day refresh failed: ${err.message}`);
+    await sendNotice(env, `*SAMANVAYA Alert — Instagram Token Refresh Failed*\n${err.message}\nGenerate a new 60-day IGAA… token in Meta App Dashboard and paste in /dev Settings.`, fetchImpl);
+    throw err;
+  }
 }
 
 /** Account numbers + recent posts (insights where Instagram provides them). */

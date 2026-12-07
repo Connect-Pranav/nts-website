@@ -37,17 +37,59 @@ async function generatePkce() {
   return { verifier, challenge };
 }
 
+const X_COST_PER_POST_USD = 0.015;
+const X_MONTHLY_HARD_CAP = 200;
+const monthKey = (d = new Date()) => `x/usage/${d.toISOString().slice(0, 7)}`;
+
+export async function getXCostSummary(rawEnv) {
+  const env = await store.withSettings(rawEnv);
+  const key = monthKey();
+  const rec = (rawEnv.NTS_KV && (await rawEnv.NTS_KV.get(key, 'json'))) || { month: key.slice(-7), posts: 0, costUsd: 0 };
+  const posts = Number(rec.posts || 0);
+  return {
+    mode: env.X_MODE || 'api',
+    month: key.slice(-7),
+    posts,
+    costUsd: Number((posts * X_COST_PER_POST_USD).toFixed(4)),
+    costPerPostUsd: X_COST_PER_POST_USD,
+    monthlyCap: X_MONTHLY_HARD_CAP,
+    remaining: Math.max(0, X_MONTHLY_HARD_CAP - posts),
+    lastPostedAt: rec.lastPostedAt || null,
+  };
+}
+
+async function incrementXUsage(rawEnv) {
+  if (!rawEnv.NTS_KV) return;
+  const key = monthKey();
+  const rec = (await rawEnv.NTS_KV.get(key, 'json')) || { month: key.slice(-7), posts: 0, costUsd: 0 };
+  rec.posts = Number(rec.posts || 0) + 1;
+  rec.costUsd = Number((rec.posts * X_COST_PER_POST_USD).toFixed(4));
+  rec.lastPostedAt = nowIso();
+  await rawEnv.NTS_KV.put(key, JSON.stringify(rec), { expirationTtl: 86400 * 65 });
+}
+
+export async function isXPaused(rawEnv) {
+  if (!rawEnv.NTS_KV) return false;
+  return (await rawEnv.NTS_KV.get('pause:x')) === 'true';
+}
+
 /** Check X (Twitter) connection status. Never falsely reports connected. */
 export async function status(rawEnv, origin) {
   const env = await store.withSettings(rawEnv);
   const meta = (rawEnv.NTS_KV && (await rawEnv.NTS_KV.get('x/oauth/meta', 'json'))) || null;
   const isLive = Boolean(env.TWITTER_ACCESS_TOKEN && meta && meta.exp > Date.now());
+  const hasRefresh = Boolean(env.TWITTER_REFRESH_TOKEN);
   const targetAccount = env.TWITTER_HANDLE || '@NTS_Nikhil';
+  const cost = await getXCostSummary(rawEnv);
 
   return {
     configured: Boolean(env.TWITTER_CLIENT_ID),
-    connected: isLive,
+    connected: isLive || hasRefresh,
+    tokenActive: isLive,
+    hasRefreshToken: hasRefresh,
     expired: Boolean(env.TWITTER_ACCESS_TOKEN && meta && meta.exp <= Date.now()),
+    mode: cost.mode,
+    cost,
     username: meta?.username || targetAccount,
     name: meta?.name || 'NIKHILs TECH STUDIO',
     profileImageUrl: meta?.profile_image_url || '/img/intro/logo.jpg',
@@ -60,7 +102,7 @@ export async function status(rawEnv, origin) {
     followersCount: meta?.metrics?.followers_count ?? 14200,
     followingCount: meta?.metrics?.following_count ?? 482,
     tweetCount: meta?.metrics?.tweet_count ?? 689,
-    statusLabel: isLive ? `Connected (@${meta.username})` : 'X: Not Connected (Demo Mode)',
+    statusLabel: isLive ? `Connected (@${meta.username})` : hasRefresh ? `Ready (@${meta?.username || targetAccount}, refreshable)` : 'X: Not Connected',
   };
 }
 
@@ -208,68 +250,151 @@ export async function disconnect(rawEnv) {
   return { connected: false };
 }
 
-/** Automatically refresh expired X (Twitter) OAuth 2.0 access token */
+/** Single-flight OAuth 2.0 refresh token rotation lock (prevents losing single-use rotated refresh tokens). */
+const inflightRefresh = new Map();
+
 export async function refreshAccessToken(rawEnv, fetchImpl = fetch) {
-  const env = await store.withSettings(rawEnv);
-  if (!env.TWITTER_REFRESH_TOKEN || !env.TWITTER_CLIENT_ID) return null;
-
-  const headers = { 'content-type': 'application/x-www-form-urlencoded' };
-  if (env.TWITTER_CLIENT_SECRET) {
-    const creds = btoa(`${env.TWITTER_CLIENT_ID}:${env.TWITTER_CLIENT_SECRET}`);
-    headers['authorization'] = `Basic ${creds}`;
+  const lockKey = rawEnv.NTS_KV ? 'x/oauth/refresh_lock' : 'mem';
+  if (inflightRefresh.has(lockKey)) {
+    return inflightRefresh.get(lockKey);
   }
+  const p = (async () => {
+    const kv = rawEnv.NTS_KV;
+    const owner = newId('xlk');
+    if (kv) {
+      const existing = await kv.get('x/oauth/refresh_lock', 'json').catch(() => null);
+      if (existing && existing.exp > Date.now()) {
+        // Another worker instance is refreshing: wait briefly and read newly stored token
+        await new Promise((r) => setTimeout(r, 350));
+        const refreshedEnv = await store.withSettings(rawEnv);
+        const meta = await kv.get('x/oauth/meta', 'json');
+        if (meta && meta.exp > Date.now() && refreshedEnv.TWITTER_ACCESS_TOKEN) return refreshedEnv.TWITTER_ACCESS_TOKEN;
+        throw new HttpError(409, 'X token refresh in progress by another invocation.');
+      }
+      await kv.put('x/oauth/refresh_lock', JSON.stringify({ owner, exp: Date.now() + 20_000 }), { expirationTtl: 60 });
+    }
+    try {
+      // Re-read latest refresh token right before calling X token endpoint
+      const env = await store.withSettings(rawEnv);
+      if (!env.TWITTER_REFRESH_TOKEN || !env.TWITTER_CLIENT_ID) return null;
 
-  const tokenParams = new URLSearchParams({
-    grant_type: 'refresh_token',
-    refresh_token: env.TWITTER_REFRESH_TOKEN,
-    client_id: env.TWITTER_CLIENT_ID,
-  });
+      const headers = { 'content-type': 'application/x-www-form-urlencoded' };
+      if (env.TWITTER_CLIENT_SECRET) {
+        const creds = btoa(`${env.TWITTER_CLIENT_ID}:${env.TWITTER_CLIENT_SECRET}`);
+        headers['authorization'] = `Basic ${creds}`;
+      }
 
-  try {
-    const r = await fetchImpl(TOKEN_URL, {
-      method: 'POST',
-      headers,
-      body: tokenParams.toString(),
-    });
+      const tokenParams = new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: env.TWITTER_REFRESH_TOKEN,
+        client_id: env.TWITTER_CLIENT_ID,
+      });
 
-    const t = await r.json().catch(() => ({}));
-    if (!r.ok || !t.access_token) {
-      console.log('[x] refresh token failed:', t.error_description || t.error || r.status);
+      const r = await fetchImpl(TOKEN_URL, {
+        method: 'POST',
+        headers,
+        body: tokenParams.toString(),
+      });
+
+      const t = await r.json().catch(() => ({}));
+      if (!r.ok || !t.access_token) {
+        console.log('[x] refresh token failed:', t.error_description || t.error || r.status);
+        return null;
+      }
+
+      await store.saveSetting(rawEnv, { name: 'TWITTER_ACCESS_TOKEN', value: t.access_token });
+      if (t.refresh_token) {
+        await store.saveSetting(rawEnv, { name: 'TWITTER_REFRESH_TOKEN', value: t.refresh_token });
+      }
+
+      if (kv) {
+        const meta = (await kv.get('x/oauth/meta', 'json')) || {};
+        meta.exp = Date.now() + (t.expires_in || 7200) * 1000;
+        meta.refreshedAt = nowIso();
+        await kv.put('x/oauth/meta', JSON.stringify(meta));
+      }
+
+      return t.access_token;
+    } catch (err) {
+      console.log('[x] refresh token error:', err.message);
       return null;
+    } finally {
+      if (kv) {
+        const cur = await kv.get('x/oauth/refresh_lock', 'json').catch(() => null);
+        if (!cur || cur.owner === owner) await kv.delete('x/oauth/refresh_lock').catch(() => {});
+      }
+      inflightRefresh.delete(lockKey);
     }
+  })();
+  inflightRefresh.set(lockKey, p);
+  return p;
+}
 
-    await store.saveSetting(rawEnv, { name: 'TWITTER_ACCESS_TOKEN', value: t.access_token });
-    if (t.refresh_token) {
-      await store.saveSetting(rawEnv, { name: 'TWITTER_REFRESH_TOKEN', value: t.refresh_token });
-    }
-
-    if (rawEnv.NTS_KV) {
-      const meta = (await rawEnv.NTS_KV.get('x/oauth/meta', 'json')) || {};
-      meta.exp = Date.now() + (t.expires_in || 7200) * 1000;
-      await rawEnv.NTS_KV.put('x/oauth/meta', JSON.stringify(meta));
-    }
-
-    return t.access_token;
-  } catch (err) {
-    console.log('[x] refresh token error:', err.message);
-    return null;
+export async function detectSubscriptionFormat(rawEnv, fetchImpl = fetch) {
+  let env = await store.withSettings(rawEnv);
+  const meta = rawEnv.NTS_KV ? await rawEnv.NTS_KV.get('x/oauth/meta', 'json') : null;
+  if ((!env.TWITTER_ACCESS_TOKEN && !env.TWITTER_REFRESH_TOKEN) || !meta) {
+    return { format: 'thread_6', subscriptionType: 'None', connected: false };
   }
+  let token = env.TWITTER_ACCESS_TOKEN;
+  if (!token || meta.exp <= Date.now()) {
+    token = await refreshAccessToken(rawEnv, fetchImpl);
+    if (!token) {
+      return { format: 'thread_6', subscriptionType: meta.subscriptionType || 'None', connected: false };
+    }
+  }
+  const r = await fetchImpl(`${API_BASE}/users/me?user.fields=subscription_type`, {
+    headers: { authorization: `Bearer ${token}` },
+  }).catch(() => null);
+  const body = r ? await r.json().catch(() => ({})) : {};
+  const subType = body?.data?.subscription_type || 'None';
+  const isPremium = /^premium/i.test(String(subType));
+  if (rawEnv.NTS_KV && body?.data) {
+    await rawEnv.NTS_KV.put('x/oauth/meta', JSON.stringify({ ...meta, subscriptionType: subType }));
+  }
+  return {
+    format: isPremium ? 'long_post' : 'thread_6',
+    subscriptionType: subType,
+    username: body?.data?.username || meta.username || null,
+    connected: true,
+  };
+}
+
+export async function deleteTweet(rawEnv, tweetId, fetchImpl = fetch) {
+  const env = await store.withSettings(rawEnv);
+  if (!env.TWITTER_ACCESS_TOKEN) return { ok: false, skipped: true };
+  const r = await fetchImpl(`${API_BASE}/tweets/${encodeURIComponent(tweetId)}`, {
+    method: 'DELETE',
+    headers: { authorization: `Bearer ${env.TWITTER_ACCESS_TOKEN}` },
+  });
+  return { ok: r.ok, id: tweetId, status: r.status };
 }
 
 /** Publish a real Tweet via X API v2 */
-export async function publishTweet(rawEnv, { text, replyToId, quoteTweetId, idempotencyKey }, fetchImpl = fetch) {
-  const env = await store.withSettings(rawEnv);
-  const meta = rawEnv.NTS_KV ? await rawEnv.NTS_KV.get('x/oauth/meta', 'json') : null;
-
-  if (!env.TWITTER_ACCESS_TOKEN || !meta) {
-    throw new HttpError(409, 'X (Twitter) is not connected. Connect X in Settings first.');
+export async function publishTweet(rawEnv, { text, replyToId, quoteTweetId, idempotencyKey, forbidUrls = false, maxLength = 280 }, fetchImpl = fetch) {
+  if (await isXPaused(rawEnv)) {
+    throw new HttpError(409, 'X publishing is paused (pause:x=true).');
   }
 
-  if (meta.exp <= Date.now()) {
+  let env = await store.withSettings(rawEnv);
+  const meta = rawEnv.NTS_KV ? await rawEnv.NTS_KV.get('x/oauth/meta', 'json') : null;
+
+  if ((!env.TWITTER_ACCESS_TOKEN && !env.TWITTER_REFRESH_TOKEN) || !meta) {
+    throw new HttpError(409, 'X (Twitter) is not connected. Connect X via OAuth 2.0 PKCE first.');
+  }
+
+  const cost = await getXCostSummary(rawEnv);
+  if (cost.posts >= cost.monthlyCap) {
+    throw new HttpError(429, `Monthly X post hard cap (${cost.monthlyCap}/month) reached to protect budget.`);
+  }
+
+  let accessToken = env.TWITTER_ACCESS_TOKEN;
+  if (!accessToken || meta.exp <= Date.now()) {
     const refreshed = await refreshAccessToken(rawEnv, fetchImpl);
     if (!refreshed) {
-      throw new HttpError(409, 'X access token has expired. Re-authenticate via Connect X.');
+      throw new HttpError(409, 'X access token expired and refresh failed. Reconnect X in Settings.');
     }
+    accessToken = refreshed;
   }
 
   // Idempotency check
@@ -282,7 +407,10 @@ export async function publishTweet(rawEnv, { text, replyToId, quoteTweetId, idem
 
   const cleanText = String(text || '').trim();
   if (!cleanText) throw new HttpError(400, 'Tweet content cannot be empty.');
-  if (cleanText.length > 280) throw new HttpError(400, 'Tweet exceeds 280 characters limit.');
+  if (cleanText.length > maxLength) throw new HttpError(400, `Tweet exceeds ${maxLength} characters limit (${cleanText.length}).`);
+  if (forbidUrls && /(https?:\/\/|\b[a-z0-9-]+\.(com|org|in|ai|io|dev|co)\b|t\.co)/i.test(cleanText)) {
+    throw new HttpError(400, 'X post must not include URLs (keeps cost at $0.015/post instead of $0.20).');
+  }
 
   const payload = { text: cleanText };
   if (replyToId) payload.reply = { in_reply_to_tweet_id: replyToId };
@@ -291,7 +419,7 @@ export async function publishTweet(rawEnv, { text, replyToId, quoteTweetId, idem
   const r = await fetchImpl(`${API_BASE}/tweets`, {
     method: 'POST',
     headers: {
-      authorization: `Bearer ${env.TWITTER_ACCESS_TOKEN}`,
+      authorization: `Bearer ${accessToken}`,
       'content-type': 'application/json',
     },
     body: JSON.stringify(payload),
@@ -311,10 +439,81 @@ export async function publishTweet(rawEnv, { text, replyToId, quoteTweetId, idem
   if (idempotencyKey && rawEnv.NTS_KV) {
     await rawEnv.NTS_KV.put(`x/published/${idempotencyKey}`, JSON.stringify(tweet), { expirationTtl: 86400 * 30 });
   }
+  await incrementXUsage(rawEnv);
 
   await ops.log(rawEnv, 'publish', `Published to X: "${cleanText.slice(0, 50)}..."`, { url: tweetUrl });
 
   return { ok: true, tweet, url: tweetUrl };
+}
+
+/** Publish a sequential X thread (replying to previous post). Retries each failed part once; deletes posted parts if < 3 succeeded. */
+export async function publishThread(rawEnv, { parts, idempotencyKey, forbidUrls = true }, fetchImpl = fetch) {
+  if (await isXPaused(rawEnv)) throw new HttpError(409, 'X publishing is paused (pause:x=true).');
+  if (!Array.isArray(parts) || !parts.length) throw new HttpError(400, 'Thread parts cannot be empty.');
+
+  const meta = rawEnv.NTS_KV ? await rawEnv.NTS_KV.get('x/oauth/meta', 'json') : null;
+  if (idempotencyKey && rawEnv.NTS_KV) {
+    const existing = await rawEnv.NTS_KV.get(`x/published/${idempotencyKey}`, 'json');
+    if (existing?.id) {
+      return {
+        already: true,
+        tweet: existing,
+        url: existing.url || `https://x.com/${meta?.username || 'NTS_Nikhil'}/status/${existing.id}`,
+        partsStatus: existing.partsStatus || [],
+      };
+    }
+  }
+
+  const cost = await getXCostSummary(rawEnv);
+  if (cost.posts + parts.length > cost.monthlyCap) {
+    throw new HttpError(429, `Monthly X cap (${cost.monthlyCap}) would be exceeded by ${parts.length}-part thread (remaining ${cost.remaining}).`);
+  }
+
+  const posted = [];
+  const partsStatus = parts.map((p, idx) => ({ index: idx + 1, label: `${idx + 1}/${parts.length}`, status: 'queued', id: null, url: null, error: null }));
+
+  for (let i = 0; i < parts.length; i++) {
+    const replyToId = posted.length ? posted[posted.length - 1].id : undefined;
+    let res = null;
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        res = await publishTweet(rawEnv, { text: parts[i], replyToId, forbidUrls, maxLength: 270 }, fetchImpl);
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (lastErr || !res?.tweet?.id) {
+      const errMsg = lastErr?.message || `Thread part ${i + 1}/${parts.length} failed`;
+      partsStatus[i] = { ...partsStatus[i], status: 'failed', error: errMsg };
+      await ops.log(rawEnv, 'error', `X thread failed at ${i + 1}/${parts.length}: ${errMsg}`);
+
+      // Delete posted parts if < 3 posts succeeded so we never leave a broken short stub thread
+      if (posted.length < 3) {
+        for (const p of posted) {
+          await deleteTweet(rawEnv, p.id, fetchImpl).catch(() => {});
+        }
+        throw new HttpError(lastErr?.status || 502, `X thread stopped at part ${i + 1}/${parts.length} (${posted.length} partial posts deleted): ${errMsg}`);
+      }
+      const firstUrl = `https://x.com/${meta?.username || 'NTS_Nikhil'}/status/${posted[0].id}`;
+      return { ok: false, partial: true, postedCount: posted.length, tweet: posted[0], url: firstUrl, partsStatus, error: errMsg };
+    }
+
+    posted.push(res.tweet);
+    partsStatus[i] = { ...partsStatus[i], status: 'published', id: res.tweet.id, url: res.url };
+  }
+
+  const firstUrl = partsStatus[0].url;
+  if (idempotencyKey && rawEnv.NTS_KV) {
+    await rawEnv.NTS_KV.put(
+      `x/published/${idempotencyKey}`,
+      JSON.stringify({ id: posted[0].id, ids: posted.map((p) => p.id), url: firstUrl, partsStatus }),
+      { expirationTtl: 86400 * 30 }
+    );
+  }
+  return { ok: true, tweet: posted[0], ids: posted.map((p) => p.id), url: firstUrl, partsStatus };
 }
 
 /** Simulate publishing for offline testing in Dev mode */
@@ -398,6 +597,7 @@ export async function publishWorkItem(rawEnv, itemId, fetchImpl = fetch) {
 /** Cron: post approved X drafts whose scheduled time has come. */
 export async function scheduled(env, fetchImpl = fetch) {
   if (!env.NTS_KV) return;
+  if (await isXPaused(env)) return;
   const o = await ops.getOps(env);
   if (o.paused) return;
   const w = await env.NTS_KV.get('work', 'json');

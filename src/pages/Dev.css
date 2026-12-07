@@ -1,26 +1,25 @@
 /* Dev Mode console: same Graphite & Gold theme as the website (follows light/dark). Scoped under .dx */
 .dx {
-  --dx-bg: var(--bg);
-  --dx-side: var(--glass);
-  --dx-card: var(--glass);
-  --dx-line: var(--glass-border);
-  --dx-line-2: var(--glass-border);
-  --dx-text: var(--text);
-  --dx-dim: var(--muted);
-  --dx-gold: var(--teal);
-  --dx-ok: #3fb950;
-  --dx-bad: #e5534b;
+  --dx-bg: #111214;
+  --dx-side: #15171a;
+  --dx-card: #191b1f;
+  --dx-line: #2a2d35;
+  --dx-line-2: #2a2d35;
+  --dx-text: #f1f2f4;
+  --dx-dim: #9ba1ae;
+  --dx-gold: #e8890c;
+  --dx-ok: #22c55e;
+  --dx-bad: #ef4444;
   --dx-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
   font-family: var(--font-body);
-  background-image: radial-gradient(60% 50% at 85% 0%, var(--ambient-1), transparent 70%), radial-gradient(50% 40% at 0% 100%, var(--ambient-2), transparent 70%);
   position: fixed;
   inset: 0;
   z-index: 10;
   display: grid;
-  grid-template-columns: 220px 1fr;
+  grid-template-columns: 224px 1fr;
   background: var(--dx-bg);
   color: var(--dx-text);
-  font-size: 14px;
+  font-size: 13.5px;
 }
 body.is-dev {
   background: var(--bg);
@@ -57,12 +56,10 @@ body.is-dev {
 .dx-side {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
   padding: 16px 12px;
   background: var(--dx-side);
   border-right: 1px solid var(--dx-line);
-  -webkit-backdrop-filter: blur(18px);
-  backdrop-filter: blur(18px);
   min-height: 0;
 }
 .dx-side__brand,

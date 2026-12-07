@@ -19,7 +19,7 @@ export const KV_META = 'ytlink/meta';
 export const DRIVE_FINAL_VIDEOS_FOLDER = '1iPltnBqBuVtjViP7ONSmf_q8l0_Bgv7J';
 export const YT_SHORTS_PLAYLIST = 'UUSHqixOpHN_JHVwo6KWbnrf9g';
 export const YT_UPLOADS_PLAYLIST = 'UUqixOpHN_JHVwo6KWbnrf9g';
-const DEFAULT_ORIGIN = 'https://nts-website.pravanigroup.workers.dev';
+const DEFAULT_ORIGIN = 'https://nts-website.aistudio09.workers.dev';
 const IST_OFFSET_MS = 5.5 * 3600_000;
 
 export const EXISTING_TEN_SHORTS = [
@@ -105,34 +105,30 @@ export function nextFreeInstagramSlot(category, existingQueue = [], nowMs = Date
   return fromIST(2026, 12, 28, targetHour, targetMin);
 }
 
-/** LinkedIn Video: Next Wednesday 08:30 IST; overflow to Saturday 10:00 IST, then roll forward. */
+/** LinkedIn Video (Task 6): Monday 08:35 IST. */
 export function nextFreeLinkedInVideoSlot(existingJobs = [], nowMs = Date.now()) {
-  const active = existingJobs.filter((j) => j.kind === 'li_video' && j.status !== 'vetoed');
+  const active = existingJobs.filter((j) => j.kind === 'li_video' && !['vetoed', 'cancelled'].includes(j.status));
   for (let offset = 0; offset < 120; offset++) {
     const ist = toIST(nowMs + offset * 86400_000);
-    if (ist.dayOfWeek !== 3 && ist.dayOfWeek !== 6) continue; // Wed or Sat
-    const h = ist.dayOfWeek === 3 ? 8 : 10;
-    const m = ist.dayOfWeek === 3 ? 30 : 0;
-    const candidateIso = fromIST(ist.year, ist.month, ist.day, h, m);
+    if (ist.dayOfWeek !== 1) continue; // Monday 08:35 IST
+    const candidateIso = fromIST(ist.year, ist.month, ist.day, 8, 35);
     if (Date.parse(candidateIso) <= nowMs + 10 * 60_000) continue;
     if (!hasDateCollision(active, candidateIso)) return candidateIso;
   }
-  return fromIST(2026, 12, 16, 8, 30);
+  return fromIST(2026, 12, 14, 8, 35);
 }
 
-/** LinkedIn Text Posts: Mon 09:00 IST (story) or Thu 19:00 IST (interview). */
+/** LinkedIn Text Posts (Task 6): Wednesday 08:35 IST (different angle from Monday video). */
 export function nextFreeLinkedInTextSlot(kind, existingJobs = [], nowMs = Date.now()) {
-  const targetDow = kind === 'li_interview' ? 4 : 1; // 1=Mon, 4=Thu
-  const targetHour = kind === 'li_interview' ? 19 : 9;
-  const active = existingJobs.filter((j) => j.kind === kind && j.status !== 'vetoed');
+  const active = existingJobs.filter((j) => (j.kind === 'li_story' || j.kind === 'li_interview') && !['vetoed', 'cancelled'].includes(j.status));
   for (let offset = 0; offset < 120; offset++) {
     const ist = toIST(nowMs + offset * 86400_000);
-    if (ist.dayOfWeek !== targetDow) continue;
-    const candidateIso = fromIST(ist.year, ist.month, ist.day, targetHour, 0);
+    if (ist.dayOfWeek !== 3) continue; // Wednesday 08:35 IST
+    const candidateIso = fromIST(ist.year, ist.month, ist.day, 8, 35);
     if (Date.parse(candidateIso) <= nowMs + 10 * 60_000) continue;
     if (!hasDateCollision(active, candidateIso)) return candidateIso;
   }
-  return fromIST(2026, 12, 14, targetHour, 0);
+  return fromIST(2026, 12, 9, 8, 35);
 }
 
 // ---------------- KV State Helpers ----------------
@@ -323,10 +319,7 @@ export function matchShortToDriveFile(shortItem, driveFiles = []) {
 // ---------------- Fan-out & Weekly Backfill ----------------
 
 function buildIgCaptionFromBrief(brief) {
-  const hook = brief.hooks?.[0] || brief.topic;
-  const steps = (brief.key_steps || []).slice(0, 3).map((s) => `• ${s}`).join('\n');
-  const tags = (brief.keywords || ['ai', 'sql', 'nts']).slice(0, 5).map((k) => `#${String(k).replace(/[^a-zA-Z0-9_]/g, '')}`).join(' ');
-  return `${hook}\n\n${brief.hinglish_line}\n\n${steps}\n\nSave this & follow @nikhil_techstudio.\n${tags}`.slice(0, 2200);
+  return hamsa.draftIgCaptionFromBrief(brief);
 }
 
 export async function fanOutShort(rawEnv, record, fetchImpl = fetch) {
@@ -338,19 +331,21 @@ export async function fanOutShort(rawEnv, record, fetchImpl = fetch) {
   // a. Instagram queue item (if not already present for this YouTube ID)
   if (!queue.some((q) => q.youtubeId === record.videoId) && record.driveFileId) {
     const publishAtUTC = nextFreeInstagramSlot(brief.category, queue);
+    const caption = buildIgCaptionFromBrief(brief);
+    igReels.validateCaption(caption, { strict: true });
     created.igItem = await igReels.addItem(rawEnv, {
       id: `reel_${record.videoId}`,
       title: brief.topic || record.title,
       youtubeId: record.videoId,
       driveFileId: record.driveFileId,
       coverFileId: record.coverFileId || '',
-      caption: buildIgCaptionFromBrief(brief),
+      caption,
       publishAtUTC,
     });
   }
 
-  // b. LinkedIn native video (Wed 08:30 IST, overflow Sat 10:00 IST)
-  if (record.driveFileId && !jobs.some((j) => j.kind === 'li_video' && j.videoId === record.videoId)) {
+  // b. LinkedIn native video (Task 6: Monday 08:35 IST)
+  if (record.driveFileId && !jobs.some((j) => j.kind === 'li_video' && j.videoId === record.videoId && j.status !== 'cancelled')) {
     const captionDraft = await hamsa.draftLinkedInAngle(rawEnv, brief, 'caption', fetchImpl);
     const publishAtUTC = nextFreeLinkedInVideoSlot(jobs);
     const vidJob = {
@@ -374,9 +369,11 @@ export async function fanOutShort(rawEnv, record, fetchImpl = fetch) {
     created.liJobs.push(vidJob);
   }
 
-  // c. Two LinkedIn text angles: Mon 09:00 IST (story) & Thu 19:00 IST (interview)
-  for (const [kind, angle] of [['li_story', 'story'], ['li_interview', 'interview']]) {
-    if (jobs.some((j) => j.kind === kind && j.videoId === record.videoId)) continue;
+  // c. LinkedIn text post (Task 6: Wednesday 08:35 IST — different angle from Monday video)
+  if (!jobs.some((j) => (j.kind === 'li_story' || j.kind === 'li_interview') && j.videoId === record.videoId && j.status !== 'cancelled')) {
+    const existingTextCount = jobs.filter((j) => j.kind === 'li_story' || j.kind === 'li_interview').length;
+    const angle = existingTextCount % 2 === 0 ? 'story' : 'interview';
+    const kind = angle === 'story' ? 'li_story' : 'li_interview';
     const draft = await hamsa.draftLinkedInAngle(rawEnv, brief, angle, fetchImpl);
     const publishAtUTC = nextFreeLinkedInTextSlot(kind, jobs);
     const txtJob = {
@@ -405,42 +402,73 @@ export async function fanOutShort(rawEnv, record, fetchImpl = fetch) {
   return created;
 }
 
-/** Ensure 2 LinkedIn text posts/week (Mon 09:00 IST story + Thu 19:00 IST interview) using unused briefs if no new Short arrived. */
+/** Ensure 2 LinkedIn posts/week (Mon 08:35 IST video + Wed 08:35 IST text) using unused briefs if no new Short arrived. */
 export async function ensureWeeklyLinkedInBackfill(rawEnv, nowMs = Date.now(), fetchImpl = fetch) {
+  if (rawEnv.NTS_KV && (await rawEnv.NTS_KV.get('pause:linkedin')) === 'true') return [];
   const seen = await ensureSeeded(rawEnv);
   const jobs = await getJobs(rawEnv);
   const created = [];
 
-  for (const [kind, angle] of [['li_story', 'story'], ['li_interview', 'interview']]) {
-    const slotIso = nextFreeLinkedInTextSlot(kind, jobs, nowMs);
-    const slotMs = Date.parse(slotIso);
-    // Only pre-fill upcoming slots within the next 10 days if that specific week/slot isn't already covered
-    if (slotMs - nowMs > 10 * 86400_000) continue;
-    const usedIds = new Set(jobs.filter((j) => j.kind === kind && j.status !== 'vetoed').map((j) => j.videoId));
-    const candidate = Object.values(seen).find((s) => !usedIds.has(s.videoId));
-    if (!candidate) continue;
+  // 1. Monday 08:35 IST native video
+  const vidSlotIso = nextFreeLinkedInVideoSlot(jobs, nowMs);
+  if (Date.parse(vidSlotIso) - nowMs <= 10 * 86400_000) {
+    const usedVid = new Set(jobs.filter((j) => j.kind === 'li_video' && !['vetoed', 'cancelled'].includes(j.status)).map((j) => j.videoId));
+    const vidCand = Object.values(seen).find((s) => s.driveFileId && !usedVid.has(s.videoId));
+    if (vidCand) {
+      const brief = (await hamsa.getBrief(rawEnv, vidCand.videoId)) || (await hamsa.analyzeShort(rawEnv, vidCand, { fetchImpl }));
+      const draft = await hamsa.draftLinkedInAngle(rawEnv, brief, 'caption', fetchImpl);
+      const job = {
+        id: newId('ytl'),
+        kind: 'li_video',
+        videoId: vidCand.videoId,
+        title: brief.topic || vidCand.title,
+        status: 'queued',
+        publishAtUTC: vidSlotIso,
+        text: draft.text,
+        driveFileId: vidCand.driveFileId,
+        uploadState: null,
+        postUrn: null,
+        permalink: null,
+        previewSentAt: null,
+        attempts: 0,
+        lastError: null,
+        updatedAt: nowIso(),
+      };
+      jobs.push(job);
+      created.push(job);
+    }
+  }
 
-    const brief = (await hamsa.getBrief(rawEnv, candidate.videoId)) || (await hamsa.analyzeShort(rawEnv, candidate, { fetchImpl }));
-    const draft = await hamsa.draftLinkedInAngle(rawEnv, brief, angle, fetchImpl);
-    const job = {
-      id: newId('ytl'),
-      kind,
-      videoId: candidate.videoId,
-      title: `${brief.topic || candidate.title} (${angle})`,
-      status: 'queued',
-      publishAtUTC: slotIso,
-      text: draft.text,
-      driveFileId: null,
-      uploadState: null,
-      postUrn: null,
-      permalink: null,
-      previewSentAt: null,
-      attempts: 0,
-      lastError: null,
-      updatedAt: nowIso(),
-    };
-    jobs.push(job);
-    created.push(job);
+  // 2. Wednesday 08:35 IST text (alternating story / interview, picking next unused brief or matching Monday's video)
+  const txtSlotIso = nextFreeLinkedInTextSlot('li_story', jobs, nowMs);
+  if (Date.parse(txtSlotIso) - nowMs <= 10 * 86400_000) {
+    const angle = jobs.filter((j) => j.kind === 'li_story' || j.kind === 'li_interview').length % 2 === 0 ? 'story' : 'interview';
+    const kind = angle === 'story' ? 'li_story' : 'li_interview';
+    const usedTxt = new Set(jobs.filter((j) => (j.kind === 'li_story' || j.kind === 'li_interview') && !['vetoed', 'cancelled'].includes(j.status)).map((j) => j.videoId));
+    const txtCand = Object.values(seen).find((s) => !usedTxt.has(s.videoId));
+    if (txtCand) {
+      const brief = (await hamsa.getBrief(rawEnv, txtCand.videoId)) || (await hamsa.analyzeShort(rawEnv, txtCand, { fetchImpl }));
+      const draft = await hamsa.draftLinkedInAngle(rawEnv, brief, angle, fetchImpl);
+      const job = {
+        id: newId('ytl'),
+        kind,
+        videoId: txtCand.videoId,
+        title: `${brief.topic || txtCand.title} (${angle})`,
+        status: 'queued',
+        publishAtUTC: txtSlotIso,
+        text: draft.text,
+        driveFileId: null,
+        uploadState: null,
+        postUrn: null,
+        permalink: null,
+        previewSentAt: null,
+        attempts: 0,
+        lastError: null,
+        updatedAt: nowIso(),
+      };
+      jobs.push(job);
+      created.push(job);
+    }
   }
 
   if (created.length) await saveJobs(rawEnv, jobs);
@@ -510,40 +538,10 @@ export async function scanNow(rawEnv, fetchImpl = fetch) {
   };
 }
 
-async function sendPrePublishPreviews(rawEnv, jobs, igQueue, nowMs, fetchImpl) {
-  const env = await store.withSettings(rawEnv);
-  let changed = false;
-  for (const job of jobs) {
-    if (job.status !== 'queued' || job.previewSentAt) continue;
-    const due = Date.parse(job.publishAtUTC || '');
-    if (Number.isNaN(due) || due - nowMs > 65 * 60_000) continue;
-    const preview = String(job.text || '').slice(0, 260);
-    await sendNotice(
-      env,
-      `*${DISPLAY_NAME}* — Auto-publishing LinkedIn (${job.kind}) at *${formatIST(job.publishAtUTC)}* — reply \`/veto ${job.id}\` to stop.\n\n*Title:* ${job.title}\n\`\`\`\n${preview}\n\`\`\``,
-      fetchImpl
-    );
-    job.previewSentAt = nowIso();
-    changed = true;
-  }
-  if (changed) await saveJobs(rawEnv, jobs);
-
-  // Also preview IG items within 65 min
-  let igChanged = false;
-  for (const item of igQueue) {
-    if (item.status !== 'queued' && item.status !== 'container_created') continue;
-    if (item.previewSentAt) continue;
-    const due = Date.parse(item.publishAtUTC || '');
-    if (Number.isNaN(due) || due - nowMs > 65 * 60_000) continue;
-    await sendNotice(
-      env,
-      `*${DISPLAY_NAME}* — Auto-publishing IG Reel at *${formatIST(item.publishAtUTC)}* — reply \`/veto ${item.id}\` to stop.\n\n*Title:* ${item.title}\n\`\`\`\n${String(item.caption || '').slice(0, 240)}\n\`\`\``,
-      fetchImpl
-    );
-    item.previewSentAt = nowIso();
-    igChanged = true;
-  }
-  if (igChanged && rawEnv.NTS_KV) await rawEnv.NTS_KV.put(igReels.KV_QUEUE_KEY, JSON.stringify(igQueue));
+async function sendPrePublishPreviews() {
+  // 100% automated pipeline: no pre-publish approval or /veto gate.
+  // Notifications are sent ONLY as FYI + permalinks after publish or in the 21:35 IST digest.
+  return;
 }
 
 async function runWatchdogsAndDigest(rawEnv, nowMs = Date.now(), fetchImpl = fetch) {
@@ -601,6 +599,7 @@ async function runWatchdogsAndDigest(rawEnv, nowMs = Date.now(), fetchImpl = fet
 /** 5-minute fast job-runner cron ("*\/5 * * * *"): exits after 1 KV read when idle! */
 export async function runJobRunner(rawEnv, fetchImpl = fetch) {
   if (!rawEnv.NTS_KV) return { skipped: true, reason: 'no_kv' };
+  if ((await rawEnv.NTS_KV.get('pause:linkedin')) === 'true') return { skipped: true, reason: 'linkedin_paused' };
   const opsState = await ops.getOps(rawEnv);
   if (opsState.paused) return { skipped: true, reason: 'ops_paused' };
 
@@ -619,7 +618,7 @@ export async function runJobRunner(rawEnv, fetchImpl = fetch) {
   const env = await store.withSettings(rawEnv);
   const results = [];
 
-  for (const job of activeWork.slice(0, 2)) {
+  for (const job of activeWork.slice(0, 1)) {
     const idx = jobs.findIndex((x) => x.id === job.id);
     if (idx < 0) continue;
     try {

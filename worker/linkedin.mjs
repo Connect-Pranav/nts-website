@@ -78,11 +78,15 @@ export async function disconnect(rawEnv) {
 
 /** Publish one approved LinkedIn item from the Work board. Idempotent. */
 export async function publish(rawEnv, itemId, fetchImpl = fetch) {
+  if (rawEnv.NTS_KV && (await rawEnv.NTS_KV.get('pause:linkedin')) === 'true') {
+    throw new HttpError(409, 'LinkedIn publishing is paused (pause:linkedin=true).');
+  }
   const w = await rawEnv.NTS_KV.get('work', 'json');
   const it = w?.items?.find((i) => i.id === itemId);
   if (!it) throw new HttpError(404, 'Item not found.');
   if (it.channel !== 'LinkedIn') throw new HttpError(400, 'Only LinkedIn items can be posted here.');
   if (it.postedUrl) return { already: true, url: it.postedUrl };
+  if (it.status === 'cancelled') throw new HttpError(409, 'LinkedIn draft was cancelled.');
   if (it.status !== 'ready') throw new HttpError(409, 'Approve the draft before posting.');
   const env = await store.withSettings(rawEnv);
   const meta = await rawEnv.NTS_KV.get('li/oauth/meta', 'json');
@@ -114,6 +118,7 @@ export async function publish(rawEnv, itemId, fetchImpl = fetch) {
 /** Cron: post approved LinkedIn drafts whose scheduled time has come (the owner scheduled them). */
 export async function scheduled(env) {
   if (!env.NTS_KV) return;
+  if ((await env.NTS_KV.get('pause:linkedin')) === 'true') return;
   const o = await ops.getOps(env);
   if (o.paused) return;
   const w = await env.NTS_KV.get('work', 'json');

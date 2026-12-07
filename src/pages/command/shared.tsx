@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 
 export type Api = <T>(path: string, init?: RequestInit) => Promise<T>;
 export type Go = (page: Page, arg?: string) => void;
-export type Page = 'overview' | 'brain' | 'agents' | 'work' | 'approvals' | 'telegram' | 'leads' | 'linkedin' | 'x' | 'shorts' | 'ig-reels' | 'quiz' | 'social' | 'analytics' | 'deploy' | 'memory' | 'settings';
+export type Page = 'samanvaya' | 'overview' | 'brain' | 'agents' | 'work' | 'approvals' | 'telegram' | 'leads' | 'linkedin' | 'x' | 'shorts' | 'ig-reels' | 'quiz' | 'social' | 'analytics' | 'deploy' | 'memory' | 'settings';
 
 export type Ops = { mode: 'manual' | 'assisted' | 'autonomous'; paused: boolean };
 export type Overview = {
@@ -25,7 +25,18 @@ export const ago = (iso?: string | null) => {
   if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
   return `${Math.floor(s / 86400)} d ago`;
 };
-export const when = (iso?: string | null) => (iso ? new Date(iso).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : '—');
+export const when = (iso?: string | null) =>
+  iso
+    ? `${new Date(iso).toLocaleString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      })} IST`
+    : '—';
 
 export function Card({ title, icon, action, children, className = '' }: { title?: ReactNode; icon?: ReactNode; action?: ReactNode; children: ReactNode; className?: string }) {
   return (

@@ -305,6 +305,21 @@ function deterministicMayaDraft(brief, angle) {
   return `${hook}\n\n${middle}\n\n${hinglish}\n\nHave you run into this edge case in your own work?\n\nFull Short on YouTube: @NikhilsTechStudio\n${tags}`;
 }
 
+export function draftIgCaptionFromBrief(brief) {
+  const rawHook = String(brief.hooks?.[0] || brief.topic || brief.title || '').replace(/https?:\/\/\S+/gi, '').replace(/#shorts\b/gi, '').trim();
+  const hook = rawHook.slice(0, 125);
+  let hinglish = String(brief.hinglish_line || 'Interview aur kaam mein yeh rule hamesha yaad rakhna.').replace(/#shorts\b/gi, '').trim();
+  if (!isHinglishLine(hinglish)) hinglish = 'Interview aur kaam mein yeh rule hamesha yaad rakhna.';
+  const steps = (brief.key_steps || []).slice(0, 3).map((s) => `• ${String(s).replace(/https?:\/\/\S+/gi, '').trim()}`).join('\n');
+  const tags = (brief.keywords || ['ai', 'sql', 'nts'])
+    .map((k) => String(k).replace(/[^a-zA-Z0-9_]/g, ''))
+    .filter((k) => k && k.toLowerCase() !== 'shorts')
+    .slice(0, 5)
+    .map((k) => `#${k}`)
+    .join(' ');
+  return `${hook}\n\n${hinglish}\n\n${steps}\n\nSave this & send it to a friend who needs this.\n${tags}`.slice(0, 2200);
+}
+
 export async function draftLinkedInAngle(rawEnv, brief, angle = 'caption', fetchImpl = fetch) {
   const env = await store.withSettings(rawEnv);
   const recentHooks = (rawEnv.NTS_KV && (await rawEnv.NTS_KV.get(HOOKS_KEY, 'json'))) || [];

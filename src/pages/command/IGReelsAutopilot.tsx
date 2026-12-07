@@ -369,8 +369,8 @@ export function IGReelsAutopilot({ api }: { api: Api }) {
                   <tr
                     key={item.id}
                     style={{
-                      borderBottom: '1px solid rgba(39, 230, 240, 0.08)',
-                      background: selected?.id === item.id ? 'rgba(39, 230, 240, 0.05)' : undefined,
+                      borderBottom: '1px solid var(--nc-border)',
+                      background: selected?.id === item.id ? 'var(--nc-elev)' : undefined,
                     }}
                   >
                     <td style={{ padding: '10px 8px', fontWeight: 700 }}>{String(item.order).padStart(2, '0')}</td>
@@ -391,8 +391,8 @@ export function IGReelsAutopilot({ api }: { api: Api }) {
                     </td>
                     <td style={{ padding: '10px 8px' }}>
                       {item.permalink ? (
-                        <a href={item.permalink} target="_blank" rel="noreferrer" style={{ color: 'var(--nc-bright)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                          View Reel <ArrowSquareOut size={13} />
+                        <a href={item.permalink} target="_blank" rel="noreferrer" style={{ color: 'var(--nc-ok)', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                          Published ✓ — open on Instagram <ArrowSquareOut size={13} />
                         </a>
                       ) : item.containerId ? (
                         <code className="dx-mono" style={{ fontSize: 11 }}>

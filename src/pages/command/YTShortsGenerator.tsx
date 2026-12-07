@@ -560,7 +560,7 @@ export function YTShortsGenerator({ api }: { api: Api }) {
             YT Shorts Generator
             <span className="badge">MCP: nts-yt-shorts-generator</span>
           </h1>
-          <p>AI-powered daily YouTube Shorts research, scripting, 9:16 production, and publishing for NIKHILs TECH Studio.</p>
+          <p>Automated daily YouTube Shorts research, scripting, 9:16 production, and multi-channel publishing for NIKHILs TECH Studio.</p>
         </div>
         <div className="shorts-header__actions">
           <button type="button" className="btn-shorts-secondary btn-shorts-gold" onClick={handleRunDailyCycle} disabled={loading}>

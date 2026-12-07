@@ -11,13 +11,19 @@ import { sendNotice } from './telegram.mjs';
 
 export const KV_QUEUE_KEY = 'ig_reels/queue';
 const DEFAULT_IG_USER_ID = '17841420276355296';
-const DEFAULT_PUBLIC_ORIGIN = 'https://nts-website.pravanigroup.workers.dev';
+const DEFAULT_PUBLIC_ORIGIN = 'https://nts-website.aistudio09.workers.dev';
 const IG_GRAPH_HOST = 'https://graph.instagram.com';
 const FB_GRAPH_HOST = 'https://graph.facebook.com';
 const MAX_PROXY_TTL_SEC = 24 * 3600;
 const REFRESH_INTERVAL_MS = 7 * 86400_000;
 const STAGE_AHEAD_MS = 65 * 60_000;
 const MAX_PUBLISHES_PER_RUN = 2;
+const IST_OFFSET_MS = 5.5 * 3600_000;
+
+export async function isInstagramPaused(rawEnv) {
+  if (!rawEnv.NTS_KV) return false;
+  return (await rawEnv.NTS_KV.get('pause:instagram')) === 'true';
+}
 
 const kv = (env) => {
   if (!env.NTS_KV) throw new HttpError(503, 'Storage is not connected (NTS_KV missing).');
@@ -31,7 +37,7 @@ export function countHashtags(caption) {
   return m ? m.length : 0;
 }
 
-export function validateCaption(caption) {
+export function validateCaption(caption, { strict = false } = {}) {
   if (typeof caption !== 'string' || !caption.trim()) {
     throw new HttpError(400, 'Caption is required.');
   }
@@ -41,6 +47,14 @@ export function validateCaption(caption) {
   const tags = countHashtags(caption);
   if (tags > 5) {
     throw new HttpError(400, `Caption has ${tags} hashtags (maximum 5 allowed for IG Reels).`);
+  }
+  if (strict) {
+    if (/youtube\.com|youtu\.be/i.test(caption)) {
+      throw new HttpError(400, 'IG Reels caption must not contain YouTube links.');
+    }
+    if (/#shorts\b/i.test(caption)) {
+      throw new HttpError(400, 'IG Reels caption must not contain #shorts.');
+    }
   }
   return caption;
 }
@@ -365,10 +379,11 @@ export async function resolveIgContext(rawEnv) {
   const env = await store.withSettings(rawEnv);
   const tok = env.IG_ACCESS_TOKEN;
   if (!tok) {
-    throw new HttpError(409, 'Instagram is not connected (IG_ACCESS_TOKEN missing). Connect Instagram in Dev Mode.');
+    throw new HttpError(409, 'Instagram is not connected (IG_ACCESS_TOKEN missing). Paste a 60-day IGAA… token in Dev Settings.');
   }
   const meta = (rawEnv.NTS_KV && (await rawEnv.NTS_KV.get('ig/meta', 'json'))) || {};
-  const isFb = tok.startsWith('EAA') || meta.mode === 'fb';
+  // Auto-detect token type: IGAA… always uses graph.instagram.com; EAA… uses graph.facebook.com
+  const isFb = tok.startsWith('IG') ? false : (tok.startsWith('EAA') || meta.mode === 'fb');
   const host = isFb ? FB_GRAPH_HOST : IG_GRAPH_HOST;
   const igUserId = env.IG_USER_ID || meta.id || DEFAULT_IG_USER_ID;
   return { env, tok, host, isFb, igUserId, meta };
@@ -404,7 +419,7 @@ export async function refreshTokenIfDue(rawEnv, fetchImpl = fetch) {
   const env = await store.withSettings(rawEnv);
   if (!env.IG_ACCESS_TOKEN) return { refreshed: false, reason: 'no_token' };
   const meta = (rawEnv.NTS_KV && (await rawEnv.NTS_KV.get('ig/meta', 'json'))) || {};
-  if (env.IG_ACCESS_TOKEN.startsWith('EAA') || meta.mode === 'fb') {
+  if (env.IG_ACCESS_TOKEN.startsWith('EAA') || (meta.mode === 'fb' && !env.IG_ACCESS_TOKEN.startsWith('IG'))) {
     return { refreshed: false, reason: 'facebook_system_token' };
   }
   const lastMs = meta.refreshedAt ? Date.parse(meta.refreshedAt) : 0;
@@ -418,11 +433,12 @@ export async function refreshTokenIfDue(rawEnv, fetchImpl = fetch) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.access_token) {
     const msg = String(data.error?.message || `HTTP ${res.status}`).split(env.IG_ACCESS_TOKEN).join('***');
+    await sendNotice(env, `*SAMANVAYA Alert — IG Token Refresh Failed*\n${msg}\nPaste a fresh IGAA… token in Dev Settings.`, fetchImpl);
     throw new HttpError(502, `Instagram token refresh failed: ${msg}`);
   }
   await store.saveSetting(rawEnv, { name: 'IG_ACCESS_TOKEN', value: data.access_token });
   const expMs = Date.now() + (Number(data.expires_in) || 5_184_000) * 1000;
-  const nextMeta = { ...meta, exp: expMs, refreshedAt: nowIso() };
+  const nextMeta = { ...meta, mode: 'ig', tokenType: 'instagram_login', exp: expMs, refreshedAt: nowIso() };
   if (rawEnv.NTS_KV) await rawEnv.NTS_KV.put('ig/meta', JSON.stringify(nextMeta));
   await ops.log(rawEnv, 'system', `IG Reels Autopilot refreshed Instagram token (expires ${new Date(expMs).toISOString().slice(0, 10)})`);
   return { refreshed: true, expiresAt: new Date(expMs).toISOString() };
@@ -439,6 +455,7 @@ async function notifyOutcome(rawEnv, item, outcomeLabel, extra = '', fetchImpl =
 }
 
 export async function stage(rawEnv, itemOrId, origin, fetchImpl = fetch) {
+  if (await isInstagramPaused(rawEnv)) throw new HttpError(409, 'Instagram channel is paused (pause:instagram=true).');
   const list = await getQueue(rawEnv);
   const id = typeof itemOrId === 'string' ? itemOrId : itemOrId?.id;
   const idx = list.findIndex((x) => x.id === id);
@@ -457,7 +474,8 @@ export async function stage(rawEnv, itemOrId, origin, fetchImpl = fetch) {
   };
   if (coverUrl) bodyParams.cover_url = coverUrl;
 
-  const created = await igFetch(host, tok, `/${igUserId}/media`, { method: 'POST', bodyParams }, fetchImpl);
+  const target = host === IG_GRAPH_HOST ? `/${igUserId}/media` : `/${igUserId}/media`;
+  const created = await igFetch(host, tok, target, { method: 'POST', bodyParams }, fetchImpl);
   item.containerId = created.id;
   item.status = 'container_created';
   item.lastError = null;
@@ -470,35 +488,75 @@ export async function stage(rawEnv, itemOrId, origin, fetchImpl = fetch) {
 }
 
 export async function publish(rawEnv, itemOrId, origin, fetchImpl = fetch) {
+  if (await isInstagramPaused(rawEnv)) throw new HttpError(409, 'Instagram channel is paused (pause:instagram=true).');
   const list = await getQueue(rawEnv);
   const id = typeof itemOrId === 'string' ? itemOrId : itemOrId?.id;
   const idx = list.findIndex((x) => x.id === id);
   if (idx < 0) throw new HttpError(404, `IG Reel ${id} not found.`);
   let item = { ...list[idx] };
 
-  if (!item.containerId) {
+  // Idempotency guard: if already published with permalink, return proof immediately
+  if (item.status === 'published' && item.permalink) {
+    return { action: 'already_published', item };
+  }
+
+  if (!item.containerId && !item.mediaId) {
     throw new HttpError(400, `IG Reel ${item.id} has no containerId; stage first.`);
   }
 
   const { tok, host, igUserId } = await resolveIgContext(rawEnv);
+
+  // If mediaId already exists from a prior publish attempt awaiting permalink verification, query permalink directly
+  if (item.mediaId && !item.permalink) {
+    const p = await igFetch(host, tok, `/${item.mediaId}`, { params: { fields: 'permalink' } }, fetchImpl);
+    if (!p?.permalink) {
+      throw new HttpError(502, `Instagram media ${item.mediaId} published but permalink not returned by Graph API yet.`);
+    }
+    item.permalink = p.permalink;
+    item.status = 'published';
+    item.lastError = null;
+    item.updatedAt = nowIso();
+    list[idx] = item;
+    await saveQueue(rawEnv, list);
+    await ops.log(rawEnv, 'publish', `IG Reel published: "${item.title}"`, { url: item.permalink });
+    await notifyOutcome(rawEnv, item, 'Published', '', fetchImpl);
+    return { action: 'published', item };
+  }
+
   const st = await igFetch(host, tok, `/${item.containerId}`, { params: { fields: 'status_code,status' } }, fetchImpl);
   const code = String(st.status_code || '').toUpperCase();
 
   if (code === 'FINISHED') {
-    const pub = await igFetch(
-      host,
-      tok,
-      `/${igUserId}/media_publish`,
-      { method: 'POST', bodyParams: { creation_id: item.containerId } },
-      fetchImpl
-    );
-    item.mediaId = pub.id;
-    let permalink = null;
-    try {
-      const p = await igFetch(host, tok, `/${item.mediaId}`, { params: { fields: 'permalink' } }, fetchImpl);
+    const idemKey = `idem:ig:${item.id}`;
+    const existingProof = rawEnv.NTS_KV ? await rawEnv.NTS_KV.get(idemKey, 'json') : null;
+    let mediaId = existingProof?.mediaId || null;
+    let permalink = existingProof?.permalink || null;
+    if (!mediaId) {
+      const pub = await igFetch(
+        host,
+        tok,
+        `/${igUserId}/media_publish`,
+        { method: 'POST', bodyParams: { creation_id: item.containerId } },
+        fetchImpl
+      );
+      mediaId = pub.id;
+    }
+    item.mediaId = mediaId;
+    if (!permalink) {
+      const p = await igFetch(host, tok, `/${item.mediaId}`, { params: { fields: 'permalink' } }, fetchImpl).catch(() => ({}));
       permalink = p.permalink || null;
-    } catch {
-      /* permalink lookup is best-effort */
+    }
+    if (!permalink) {
+      // Never mark PUBLISHED without a permalink from the API
+      item.lastError = 'Published mediaId created; waiting for Instagram Graph API permalink.';
+      item.updatedAt = nowIso();
+      list[idx] = item;
+      await saveQueue(rawEnv, list);
+      if (rawEnv.NTS_KV) await rawEnv.NTS_KV.put(idemKey, JSON.stringify({ mediaId, permalink: null }), { expirationTtl: 86400 * 30 });
+      return { action: 'awaiting_permalink', item };
+    }
+    if (rawEnv.NTS_KV) {
+      await rawEnv.NTS_KV.put(idemKey, JSON.stringify({ mediaId, permalink, at: nowIso() }), { expirationTtl: 86400 * 30 });
     }
     item.permalink = permalink;
     item.status = 'published';
@@ -506,7 +564,7 @@ export async function publish(rawEnv, itemOrId, origin, fetchImpl = fetch) {
     item.updatedAt = nowIso();
     list[idx] = item;
     await saveQueue(rawEnv, list);
-    await ops.log(rawEnv, 'publish', `IG Reel published: "${item.title}"`, { url: permalink || undefined });
+    await ops.log(rawEnv, 'publish', `IG Reel published: "${item.title}"`, { url: permalink });
     await notifyOutcome(rawEnv, item, 'Published', '', fetchImpl);
     return { action: 'published', item };
   }
@@ -561,7 +619,7 @@ export async function publishNow(rawEnv, id, origin, fetchImpl = fetch) {
 export async function scheduled(rawEnv, fetchImpl = fetch) {
   if (!rawEnv.NTS_KV) return { skipped: true, reason: 'no_kv' };
   const opsState = await ops.getOps(rawEnv);
-  if (opsState.paused) {
+  if (opsState.paused || (await isInstagramPaused(rawEnv))) {
     return { skipped: true, reason: 'ops_paused' };
   }
 
@@ -695,6 +753,68 @@ export async function checkToken(rawEnv, origin, fetchImpl = fetch) {
     queueCount: queue.length,
     proxyTest,
   };
+}
+
+/**
+ * Task 3 queue slot helper:
+ * - If queue #01 (or any missed item) missed today's 19:35 IST slot:
+ *   - If IG token is live before 22:00 IST today -> schedule #01 immediately.
+ *   - Otherwise -> move #01 to Tue 08 Dec 19:35 IST (next Mon-Thu slot) and shift #02..#N by one Mon-Thu slot.
+ */
+export async function rescheduleMissedAndShiftQueue(rawEnv, { igLive = false, nowMs = Date.now() } = {}) {
+  const queue = await getQueue(rawEnv);
+  const d = new Date(nowMs + IST_OFFSET_MS);
+  const istHour = d.getUTCHours();
+  const todayDateStr = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+
+  const usedDates = new Set(
+    queue.filter((x) => x.status === 'published').map((x) => {
+      const m = Date.parse(x.publishAtUTC || '');
+      if (Number.isNaN(m)) return '';
+      const di = new Date(m + IST_OFFSET_MS);
+      return `${di.getUTCFullYear()}-${String(di.getUTCMonth() + 1).padStart(2, '0')}-${String(di.getUTCDate()).padStart(2, '0')}`;
+    })
+  );
+
+  let cursorOffset = igLive && istHour < 22 ? 0 : 1;
+  let shifted = 0;
+  for (let i = 0; i < queue.length; i++) {
+    const item = queue[i];
+    if (item.status === 'published') continue;
+    const isSql = /\bsql\b|null|window|dedup|growth|running total/i.test(`${item.title} ${item.caption}`);
+    const targetHour = isSql ? 20 : 19;
+
+    if (item.order === 1 && igLive && istHour < 22) {
+      item.publishAtUTC = new Date(nowMs).toISOString().replace(/\.\d{3}Z$/, 'Z');
+      item.status = item.status === 'failed' ? 'queued' : item.status;
+      item.lastError = null;
+      usedDates.add(todayDateStr);
+      shifted++;
+      continue;
+    }
+
+    while (cursorOffset < 120) {
+      const cand = new Date(nowMs + cursorOffset * 86400_000 + IST_OFFSET_MS);
+      cursorOffset += 1;
+      const dow = cand.getUTCDay();
+      if (dow < 1 || dow > 4) continue; // Mon-Thu only
+      const dateStr = `${cand.getUTCFullYear()}-${String(cand.getUTCMonth() + 1).padStart(2, '0')}-${String(cand.getUTCDate()).padStart(2, '0')}`;
+      if (dateStr === todayDateStr && istHour >= 22) continue;
+      if (usedDates.has(dateStr)) continue;
+      usedDates.add(dateStr);
+      const utcMs = Date.UTC(cand.getUTCFullYear(), cand.getUTCMonth(), cand.getUTCDate(), targetHour, 35, 0) - IST_OFFSET_MS;
+      item.publishAtUTC = new Date(utcMs).toISOString().replace(/\.\d{3}Z$/, 'Z');
+      if (item.status === 'failed') {
+        item.status = 'queued';
+        item.attempts = 0;
+        item.lastError = null;
+      }
+      shifted++;
+      break;
+    }
+  }
+  await saveQueue(rawEnv, queue);
+  return { ok: true, shifted, queue };
 }
 
 export async function testProxyForItem(rawEnv, id, origin, fetchImpl = fetch) {

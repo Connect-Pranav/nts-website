@@ -25,6 +25,8 @@ import * as igReels from './ig-reels.mjs';
 import * as ytlink from './ytlink-short.mjs';
 import * as hamsa from './hamsa.mjs';
 import * as liVideo from './linkedin-video.mjs';
+import * as samanvaya from './samanvaya.mjs';
+import * as varta from './varta.mjs';
 import { TOOLS, callTool } from './tools.mjs';
 
 // Best-effort, per-isolate limits (no database needed). Cloudflare also rate-limits at the edge.
@@ -392,6 +394,55 @@ export async function handle(rawEnv, request, url, ctx) {
   }
   if (path === '/api/dev/ytlink/dry-run-video' && method === 'POST') {
     return json(await liVideo.dryRunVideoUpload(rawEnv, (await body(request))?.driveFileId));
+  }
+
+  // SAMANVAYA Orchestrator + VARTA Daily News (/api/dev/samanvaya/*)
+  if (path === '/api/dev/samanvaya/status' && method === 'GET') {
+    return json(await samanvaya.getStatus(rawEnv, url.origin));
+  }
+  if (path === '/api/dev/samanvaya/run' && method === 'POST') {
+    const b = await body(request);
+    return json(await samanvaya.runPipeline(rawEnv, { pipeline: b?.pipeline || 'all', step: b?.step, origin: url.origin }));
+  }
+  if (path === '/api/dev/samanvaya/pause' && method === 'POST') {
+    const b = await body(request);
+    return json({ ok: true, pauses: await samanvaya.setChannelPaused(rawEnv, b?.channel || 'all', true) });
+  }
+  if (path === '/api/dev/samanvaya/resume' && method === 'POST') {
+    const b = await body(request);
+    return json({ ok: true, pauses: await samanvaya.setChannelPaused(rawEnv, b?.channel || 'all', false) });
+  }
+  const samCancel = path.match(/^\/api\/dev\/samanvaya\/cancel\/([A-Za-z0-9_:-]{2,100})$/);
+  if (samCancel && method === 'POST') {
+    return json(await samanvaya.cancelJob(rawEnv, samCancel[1]));
+  }
+  if (path === '/api/dev/samanvaya/cancel-old-linkedin' && method === 'POST') {
+    return json(await samanvaya.cancelOldLinkedIn(rawEnv));
+  }
+  if (path === '/api/dev/samanvaya/calendar' && method === 'GET') {
+    return json(await samanvaya.getCalendar(rawEnv, Number(url.searchParams.get('days') || 14)));
+  }
+  const samProof = path.match(/^\/api\/dev\/samanvaya\/proof\/([A-Za-z0-9_:-]{2,100})$/);
+  if (samProof && method === 'GET') {
+    return json(await samanvaya.getProof(rawEnv, samProof[1]));
+  }
+  if (path === '/api/dev/samanvaya/news' && method === 'GET') {
+    return json(await varta.getTodayNews(rawEnv));
+  }
+  if (path === '/api/dev/samanvaya/news/harvest' && method === 'POST') {
+    const b = await body(request);
+    return json(await varta.harvestNews(rawEnv, { batch: b?.batch ?? 'all' }));
+  }
+  if (path === '/api/dev/samanvaya/news/post' && method === 'POST') {
+    const b = await body(request);
+    return json(await varta.writeAndPostDailyNews(rawEnv, { dryRun: Boolean(b?.dryRun) }));
+  }
+  if (path === '/api/dev/samanvaya/ig/token' && method === 'POST') {
+    const b = await body(request);
+    const val = String(b?.token || '').trim();
+    if (!val) throw new HttpError(400, 'Paste an IGAA… or EAA… token.');
+    await store.saveSetting(rawEnv, { name: 'IG_ACCESS_TOKEN', value: val });
+    return json(await igReels.checkToken(rawEnv, url.origin));
   }
 
   // Run an agent (with the Brain)

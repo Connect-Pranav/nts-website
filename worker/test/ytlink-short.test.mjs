@@ -72,17 +72,17 @@ test('MCP YT/Link Short: IST <-> UTC scheduler slot math & collision avoidance',
   const ig2 = ytlink.nextFreeInstagramSlot('sql', [{ publishAtUTC: ig1, status: 'queued' }], monMorningUtc);
   assert.equal(ig2, '2026-12-08T15:05:00Z');
 
-  // LinkedIn Video: next Wed 08:30 IST (2026-12-09 03:00 UTC), overflow to Sat 10:00 IST (2026-12-12 04:30 UTC)
+  // LinkedIn Video (Task 6): Mon 08:35 IST (2026-12-14 03:05 UTC), overflow to next Mon 2026-12-21 03:05 UTC
   const lv1 = ytlink.nextFreeLinkedInVideoSlot([], monMorningUtc);
-  assert.equal(lv1, '2026-12-09T03:00:00Z');
+  assert.equal(lv1, '2026-12-14T03:05:00Z');
   const lv2 = ytlink.nextFreeLinkedInVideoSlot([{ kind: 'li_video', publishAtUTC: lv1, status: 'queued' }], monMorningUtc);
-  assert.equal(lv2, '2026-12-12T04:30:00Z');
+  assert.equal(lv2, '2026-12-21T03:05:00Z');
 
-  // LinkedIn Text: Mon 09:00 IST (story) -> next Mon 2026-12-14 03:30 UTC; Thu 19:00 IST (interview) -> 2026-12-10 13:30 UTC
+  // LinkedIn Text (Task 6): Wed 08:35 IST (2026-12-09 03:05 UTC)
   const ls1 = ytlink.nextFreeLinkedInTextSlot('li_story', [], monMorningUtc);
-  assert.equal(ls1, '2026-12-14T03:30:00Z');
-  const li1 = ytlink.nextFreeLinkedInTextSlot('li_interview', [], monMorningUtc);
-  assert.equal(li1, '2026-12-10T13:30:00Z');
+  assert.equal(ls1, '2026-12-09T03:05:00Z');
+  const li1 = ytlink.nextFreeLinkedInTextSlot('li_interview', [{ kind: 'li_story', publishAtUTC: ls1, status: 'queued' }], monMorningUtc);
+  assert.equal(li1, '2026-12-16T03:05:00Z');
 });
 
 test('MCP YT/Link Short: Drive matching via #NTSxxx tag and normalized title similarity + 72h', () => {
@@ -133,7 +133,7 @@ test('MCP YT/Link Short: detection seeds 10 existing Shorts and fans out only ma
   assert.equal(scan.fannedOut.length, 1);
   assert.equal(scan.fannedOut[0].matchVia, 'tag:NTS042');
   assert.equal(scan.fannedOut[0].igQueued, true);
-  assert.equal(scan.fannedOut[0].liJobs, 3); // li_video + li_story + li_interview
+  assert.equal(scan.fannedOut[0].liJobs, 2); // Mon li_video + Wed text angle
 });
 
 test('HAMSA & MAYA: validates hook length, single Hinglish line, max 3 hashtags, no links/markdown/invented numbers', () => {

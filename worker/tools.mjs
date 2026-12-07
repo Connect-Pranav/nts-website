@@ -18,6 +18,7 @@ import { AGENTS, DEPARTMENTS, agentById } from './team.mjs';
 import { SHORTS_MCP_TOOLS } from './yt-shorts.mjs';
 import { CANVA_MCP_TOOLS } from './canva.mjs';
 import { IG_REELS_MCP_TOOLS } from './ig-reels.mjs';
+import { SAMANVAYA_MCP_TOOLS } from './samanvaya.mjs';
 
 async function runAgent(rawEnv, agentId, task) {
   const agent = agentById(agentId);
@@ -224,6 +225,7 @@ export const TOOLS = {
   ...SHORTS_MCP_TOOLS,
   ...CANVA_MCP_TOOLS,
   ...IG_REELS_MCP_TOOLS,
+  ...SAMANVAYA_MCP_TOOLS,
 };
 
 export const toolNames = Object.keys(TOOLS);
@@ -275,6 +277,13 @@ const LABEL = {
   ytlink_veto: 'MCP YT/Link Short job vetoed',
   ytlink_pause: 'MCP YT/Link Short paused',
   ytlink_resume: 'MCP YT/Link Short resumed',
+  samanvaya_status: 'SAMANVAYA status checked',
+  samanvaya_run: 'SAMANVAYA pipeline step executed',
+  samanvaya_pause: 'SAMANVAYA channel paused',
+  samanvaya_resume: 'SAMANVAYA channel resumed',
+  samanvaya_cancel: 'SAMANVAYA job cancelled',
+  samanvaya_calendar: 'SAMANVAYA 14-day calendar retrieved',
+  samanvaya_proof: 'SAMANVAYA permalink proof retrieved',
 };
 
 /** Validate + run a tool; records a task and an activity line. */

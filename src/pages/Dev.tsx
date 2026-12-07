@@ -4,6 +4,7 @@ import { ArrowSquareOut, Bell, Brain, Crown, CaretLeft, ChartLineUp, CopySimple,
 import { BrainPanel, SettingsPanel, WorkPanel } from './DevPanels';
 import { AnalyticsPanel, InstagramAnalytics, SignalsPanel } from './DevInsights';
 import { OverviewPage } from './command/Overview';
+import { SamanvayaLive } from './command/SamanvayaLive';
 import { TelegramApprovalsPage } from './command/TelegramApprovals';
 import { TwitterWorkspace } from './command/TwitterWorkspace';
 import { YTShortsGenerator } from './command/YTShortsGenerator';
@@ -42,12 +43,13 @@ async function api<T>(token: string, path: string, init: RequestInit = {}): Prom
 
 const NAV: [Tab, string, typeof Robot][][] = [
   [
+    ['samanvaya', 'SAMANVAYA Live', Rocket],
     ['overview', 'Overview', House],
     ['brain', 'NTS Brain (MCP)', Brain],
     ['agents', 'Agents', Robot],
     ['work', 'Work & Tasks', Kanban],
     ['approvals', 'Approvals', ShieldCheck],
-    ['telegram', 'Telegram Approvals', PaperPlaneTilt],
+    ['telegram', 'Telegram Alerts', PaperPlaneTilt],
   ],
   [
     ['leads', 'Leads & CRM', UsersThree],
@@ -81,7 +83,7 @@ export function Dev({ theme, onToggleTheme }: { theme: 'dark' | 'light'; onToggl
   const [busy, setBusy] = useState(false);
 
   const [open, setOpen] = useState<Agent | null>(null);
-  const [tab, setTab] = useState<Tab>('overview');
+  const [tab, setTab] = useState<Tab>('samanvaya');
 
   const bound = useCallback(<T,>(path: string, init?: RequestInit) => api<T>(token, path, init), [token]);
   const onEngines = useCallback((e: Engines) => setEngines(e), []);
@@ -314,6 +316,7 @@ export function Dev({ theme, onToggleTheme }: { theme: 'dark' | 'light'; onToggl
           </div>
         )}
 
+        {tab === 'samanvaya' && <SamanvayaLive api={bound} />}
         {tab === 'overview' && <OverviewPage api={bound} go={go} owner={OWNER} />}
         {tab === 'telegram' && <TelegramApprovalsPage api={bound} />}
         {tab === 'brain' && <BrainPage key={arg || 'brain'} token={token} api={bound} initial={arg} onConsumed={() => setArg(undefined)} />}
