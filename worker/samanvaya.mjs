@@ -759,6 +759,7 @@ export async function runHourlyTick(rawEnv, { nowMs = Date.now(), origin = DEFAU
   if (ist.hour === 7) out.actions.push({ vartaBatch1: await varta.harvestNews(rawEnv, { batch: 1, dateStr: ist.dateStr }, fetchImpl).catch((e) => ({ error: e.message })) });
   if (ist.hour === 8) {
     out.actions.push({ vartaBatch2: await varta.harvestNews(rawEnv, { batch: 2, dateStr: ist.dateStr }, fetchImpl).catch((e) => ({ error: e.message })) });
+    out.actions.push({ vartaBlogDraft: await varta.writeAndPostDailyNews(rawEnv, { dateStr: ist.dateStr, dryRun: true }, fetchImpl).catch((e) => ({ error: e.message })) });
     if (!pauses.linkedin) {
       out.actions.push({ liBackfill: await ytlink.ensureWeeklyLinkedInBackfill(rawEnv, nowMs, fetchImpl).catch((e) => ({ error: e.message })) });
     }

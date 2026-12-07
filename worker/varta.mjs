@@ -663,7 +663,12 @@ Return ONLY valid JSON: ${targetFormat === 'long_post' ? '{"text":"..."}' : '{"s
     return { skipped: true, reason: 'x_paused', blog: previewObj, date: dateStr };
   }
 
-  const mode = env.X_MODE || 'api';
+  const mode = env.X_MODE || 'browser';
+  if (mode === 'browser') {
+    dayNews.xBlogPreview = previewObj;
+    await rawEnv.NTS_KV.put(`news:${dateStr}`, JSON.stringify(dayNews), { expirationTtl: 86400 * 30 });
+    return { skipped: true, reason: 'browser_mode_awaiting_0900_1030_ist', blog: previewObj, date: dateStr };
+  }
   let pubRes;
   if (mode === 'simulate') {
     pubRes = await twitter.simulatePost(rawEnv, { text: chosen.parts[0] });

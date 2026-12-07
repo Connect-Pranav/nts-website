@@ -21,7 +21,7 @@
     "YOUTUBE_HANDLE": "@NikhilsTechStudio",
     // public Instagram user id of @nikhil_techstudio (Meta Business Suite → Instagram accounts → ID)
     "IG_USER_ID": "17841420276355296",
-    "X_MODE": "api"
+    "X_MODE": "browser"
   },
   "observability": { "enabled": true }
 }

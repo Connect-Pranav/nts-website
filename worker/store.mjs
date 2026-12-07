@@ -24,7 +24,7 @@ export const SETTINGS = {
   IG_APP_ID: { label: 'Instagram: App ID (Meta App / NTS IG Publisher App ID)', secret: false, check: (v) => /^\d{6,25}$/.test(v) || 'should be the numeric Instagram App ID' },
   IG_APP_SECRET: { label: 'Instagram: App secret (App settings → Basic)', secret: true, check: (v) => /^[a-f0-9]{16,64}$/i.test(v) || 'looks incomplete' },
   IG_ACCESS_TOKEN: { label: 'Instagram access token (paste 60-day IGAA… Instagram Login token or EAA… token — auto-detected)', secret: true, check: (v) => /^[\w.=+-]{30,800}$/.test(v) || 'looks incomplete (paste IGAA… or EAA… token)' },
-  X_MODE: { label: 'X publishing mode (api or simulate, default api)', secret: false, check: (v) => /^(api|simulate)$/.test(v) || 'must be api or simulate' },
+  X_MODE: { label: 'X publishing mode (browser, api, or simulate, default browser)', secret: false, check: (v) => /^(api|simulate|browser)$/.test(v) || 'must be browser, api, or simulate' },
   LI_CLIENT_ID: { label: 'LinkedIn app: Client ID (products: Sign In with LinkedIn using OpenID Connect + Share on LinkedIn)', secret: false, check: (v) => /^[A-Za-z0-9]{8,40}$/.test(v) || 'looks wrong (LinkedIn Client IDs are short letters/numbers)' },
   LI_CLIENT_SECRET: { label: 'LinkedIn app: Primary Client Secret', secret: true, check: (v) => /^[\w.=-]{10,120}$/.test(v) || 'looks incomplete' },
   LI_ACCESS_TOKEN: { label: 'LinkedIn sign-in (set by Connect LinkedIn)', secret: true, internal: true, check: (v) => /^[\w.=~+/-]{20,1000}$/.test(v) || 'invalid token' },
