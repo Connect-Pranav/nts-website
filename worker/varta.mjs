@@ -86,9 +86,13 @@ function classifyTopic(text) {
 const decodeXml = (s) =>
   String(s || '')
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
     .replace(/&amp;/g, '&')
     .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&#39;|&apos;|&rsquo;|&lsquo;/g, "'")
+    .replace(/&rdquo;|&ldquo;/g, '"')
+    .replace(/&mdash;|&ndash;/g, '—')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/<[^>]+>/g, ' ')
@@ -486,12 +490,12 @@ function buildDeterministicBlog(stories, format) {
   // Paraphrase lead cleanly in own words (no verbatim title copy inside summary line)
   const coreWords = cleanSummary.replace(/^(the|a|an)\s+/i, '').slice(0, 155);
   const sec1 = `${wordSafeClip(cleanTitle, 110)} — why builders in India should pay attention today.`;
-  const sec2 = `What happened (via ${src1}): reporting highlights ${wordSafeClip(coreWords, 165)} (${top.topic} shift).`;
+  const sec2 = `What happened (via ${src1}): ${wordSafeClip(coreWords, 165)}.`;
   const sec3 = `Why it matters: Indian developers, analysts, and startup founders see tighter hiring bars where real deployment skills decide roles.`;
-  const sec4 = `My take: Kaam aayega execution, not hype—teams using real systems pull ahead because workflow speed compounds weekly.`;
-  const bullets = r.map((x) => `• ${wordSafeClip(x.title, 62)} (via ${x.source})`).join('\n');
+  const sec4 = `My take: Kaam aayega execution, not hype—teams shipping practical systems pull ahead because workflow speed compounds weekly.`;
+  const bullets = r.map((x) => `• ${wordSafeClip(decodeXml(x.title), 54)} (${x.source})`).join('\n');
   const sec5 = bullets ? `Quick roundup:\n${bullets}` : `Quick roundup: watch ${top.topic} adoption across hiring and product teams via ${src1}.`;
-  const sec6 = `Which skill from today’s brief are you doubling down on this week? #AI #IndiaTech`;
+  const sec6 = `Which skill from today's brief are you doubling down on this week? #AI #IndiaTech`;
 
   if (format === 'long_post') {
     let longText = [
