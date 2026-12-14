@@ -14,11 +14,15 @@ const DEFAULT_IG_USER_ID = '17841420276355296';
 const DEFAULT_PUBLIC_ORIGIN = 'https://nts-website.aistudio09.workers.dev';
 const IG_GRAPH_HOST = 'https://graph.instagram.com';
 const FB_GRAPH_HOST = 'https://graph.facebook.com';
+const FB_GRAPH_API = 'https://graph.facebook.com/v21.0';
 const MAX_PROXY_TTL_SEC = 24 * 3600;
 const REFRESH_INTERVAL_MS = 7 * 86400_000;
 const STAGE_AHEAD_MS = 65 * 60_000;
+const PUBLISH_EARLY_GRACE_MS = 2 * 60_000;
+const MISSED_SLOT_GRACE_MS = 90 * 60_000;
 const MAX_PUBLISHES_PER_RUN = 2;
 const IST_OFFSET_MS = 5.5 * 3600_000;
+const isSqlItem = (item) => /\bsql\b|null|window|dedup|growth|running total/i.test(`${item?.title || ''} ${item?.caption || ''}`);
 
 export async function isInstagramPaused(rawEnv) {
   if (!rawEnv.NTS_KV) return false;
@@ -311,13 +315,38 @@ export async function updateItem(rawEnv, id, patch) {
 
 // ---------------- Streaming Media Proxy ----------------
 
+async function fetchDriveUpstream(driveUrl, isHead, range, fetchImpl) {
+  const reqHeaders = {};
+  if (range) reqHeaders.Range = range;
+  let driveResp = await fetchImpl(driveUrl, { method: isHead ? 'HEAD' : 'GET', headers: reqHeaders, redirect: 'follow' });
+  let headFallbackTotal = null;
+
+  // Some Drive endpoints return 405 on HEAD or omit content-length; fall back to 1-byte Range GET without buffering
+  if (isHead && (driveResp.status === 405 || !driveResp.headers.get('content-length') || !driveResp.ok)) {
+    try { await driveResp.body?.cancel(); } catch {}
+    driveResp = await fetchImpl(driveUrl, { method: 'GET', headers: { Range: 'bytes=0-0' }, redirect: 'follow' });
+    const cr = driveResp.headers.get('content-range') || '';
+    const m = cr.match(/\/(\d+)$/);
+    if (m) headFallbackTotal = m[1];
+    else if (driveResp.headers.get('content-length')) headFallbackTotal = driveResp.headers.get('content-length');
+    try { await driveResp.body?.cancel(); } catch {}
+  }
+
+  const upstreamType = driveResp.headers.get('content-type') || '';
+  if ((driveResp.ok || driveResp.status === 206) && /^text\/html/i.test(upstreamType)) {
+    try { await driveResp.body?.cancel(); } catch {}
+    return { ok: false, status: 502, reason: 'Drive upstream returned HTML interstitial instead of media.' };
+  }
+
+  return { ok: driveResp.ok || driveResp.status === 206, status: driveResp.status, driveResp, headFallbackTotal };
+}
+
 export async function handleProxy(rawEnv, request, url, kind, id, fetchImpl = fetch) {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'GET, HEAD' } });
   }
   const env = await store.withSettings(rawEnv);
   if (!env.REELS_SIGNING_KEY) return new Response('Proxy signing key not configured.', { status: 503 });
-  if (!env.GDRIVE_API_KEY) return new Response('Drive API key not configured.', { status: 503 });
 
   const check = await verifySignature(env.REELS_SIGNING_KEY, id, url.searchParams.get('exp'), url.searchParams.get('sig'));
   if (!check.ok) return new Response(check.reason, { status: 403 });
@@ -327,31 +356,35 @@ export async function handleProxy(rawEnv, request, url, kind, id, fetchImpl = fe
   const fileId = item ? (kind === 'cover' ? item.coverFileId : item.driveFileId) : null;
   if (!fileId) return new Response('Media not found in queue.', { status: 404 });
 
-  const driveUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&key=${encodeURIComponent(env.GDRIVE_API_KEY)}`;
-  const reqHeaders = {};
+  const candidates = [];
+  if (env.GDRIVE_API_KEY) {
+    candidates.push(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&key=${encodeURIComponent(env.GDRIVE_API_KEY)}`);
+  }
+  candidates.push(`https://drive.google.com/uc?export=download&confirm=t&id=${encodeURIComponent(fileId)}`);
+
   const range = request.headers.get('range');
-  if (range) reqHeaders.Range = range;
-
   const isHead = request.method === 'HEAD';
-  let driveResp = await fetchImpl(driveUrl, { method: isHead ? 'HEAD' : 'GET', headers: reqHeaders });
+  let chosen = null;
+  let lastFail = null;
 
-  // Some Drive endpoints return 405 on HEAD; fall back to 1-byte Range GET to read exact total size without buffering
-  let headFallbackTotal = null;
-  if (isHead && (driveResp.status === 405 || !driveResp.headers.get('content-length'))) {
-    try { await driveResp.body?.cancel(); } catch {}
-    driveResp = await fetchImpl(driveUrl, { method: 'GET', headers: { Range: 'bytes=0-0' } });
-    const cr = driveResp.headers.get('content-range') || '';
-    const m = cr.match(/\/(\d+)$/);
-    if (m) headFallbackTotal = m[1];
-    else if (driveResp.headers.get('content-length')) headFallbackTotal = driveResp.headers.get('content-length');
-    try { await driveResp.body?.cancel(); } catch {}
+  for (const upstreamUrl of candidates) {
+    const attempt = await fetchDriveUpstream(upstreamUrl, isHead, range, fetchImpl);
+    if (attempt.ok) {
+      chosen = attempt;
+      break;
+    }
+    lastFail = attempt;
+    if (!isHead && attempt.driveResp?.body) {
+      try { await attempt.driveResp.body.cancel(); } catch {}
+    }
   }
 
-  if (!driveResp.ok && driveResp.status !== 206) {
-    const errBody = isHead ? null : driveResp.body;
-    return new Response(errBody || `Drive upstream error ${driveResp.status}`, { status: driveResp.status === 404 ? 404 : 502 });
+  if (!chosen) {
+    const st = lastFail?.status === 404 ? 404 : 502;
+    return new Response(lastFail?.reason || `Drive upstream error ${lastFail?.status || 502}`, { status: st });
   }
 
+  const { driveResp, headFallbackTotal } = chosen;
   const outHeaders = new Headers();
   outHeaders.set('Content-Type', kind === 'cover' ? 'image/jpeg' : 'video/mp4');
   outHeaders.set('Accept-Ranges', 'bytes');
@@ -417,12 +450,39 @@ async function igFetch(host, tok, path, { method = 'GET', params = {}, bodyParam
 
 export async function refreshTokenIfDue(rawEnv, fetchImpl = fetch) {
   const env = await store.withSettings(rawEnv);
-  if (!env.IG_ACCESS_TOKEN) return { refreshed: false, reason: 'no_token' };
+  if (!env.IG_ACCESS_TOKEN || !rawEnv.NTS_KV) return { refreshed: false, reason: 'no_token' };
   const meta = (rawEnv.NTS_KV && (await rawEnv.NTS_KV.get('ig/meta', 'json'))) || {};
-  if (env.IG_ACCESS_TOKEN.startsWith('EAA') || (meta.mode === 'fb' && !env.IG_ACCESS_TOKEN.startsWith('IG'))) {
-    return { refreshed: false, reason: 'facebook_system_token' };
-  }
+  const isFb = env.IG_ACCESS_TOKEN.startsWith('EAA') || (meta.mode === 'fb' && !env.IG_ACCESS_TOKEN.startsWith('IG'));
   const lastMs = meta.refreshedAt ? Date.parse(meta.refreshedAt) : 0;
+
+  if (isFb) {
+    // Non-expiring system user tokens (meta.exp == null) do not need refresh; expiring 60-day EAA user tokens renew via fb_exchange_token.
+    if (!meta.exp || !env.IG_APP_ID || !env.IG_APP_SECRET) {
+      return { refreshed: false, reason: 'facebook_system_token' };
+    }
+    if (lastMs && Date.now() - lastMs <= REFRESH_INTERVAL_MS && meta.exp - Date.now() > 14 * 86400_000) {
+      return { refreshed: false, reason: 'fresh', refreshedAt: meta.refreshedAt };
+    }
+    const u = new URL(`${FB_GRAPH_API}/oauth/access_token`);
+    u.searchParams.set('grant_type', 'fb_exchange_token');
+    u.searchParams.set('client_id', env.IG_APP_ID);
+    u.searchParams.set('client_secret', env.IG_APP_SECRET);
+    u.searchParams.set('fb_exchange_token', env.IG_ACCESS_TOKEN);
+    const res = await fetchImpl(u.toString());
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.access_token) {
+      const msg = String(data.error?.message || `HTTP ${res.status}`).split(env.IG_ACCESS_TOKEN).join('***');
+      await sendNotice(env, `*SAMANVAYA Alert — FB 60-Day IG Token Refresh Failed*\n${msg}\nReconnect Instagram in /dev Settings.`, fetchImpl);
+      throw new HttpError(502, `Instagram FB token refresh failed: ${msg}`);
+    }
+    await store.saveSetting(rawEnv, { name: 'IG_ACCESS_TOKEN', value: data.access_token });
+    const expMs = Date.now() + (Number(data.expires_in) || 5_184_000) * 1000;
+    const nextMeta = { ...meta, mode: 'fb', tokenType: 'facebook_graph', exp: expMs, refreshedAt: nowIso() };
+    await rawEnv.NTS_KV.put('ig/meta', JSON.stringify(nextMeta));
+    await ops.log(rawEnv, 'system', `IG Reels Autopilot refreshed 60-day FB IG token (expires ${new Date(expMs).toISOString().slice(0, 10)})`);
+    return { refreshed: true, tokenType: 'facebook_graph', expiresAt: new Date(expMs).toISOString() };
+  }
+
   if (lastMs && Date.now() - lastMs <= REFRESH_INTERVAL_MS) {
     return { refreshed: false, reason: 'fresh', refreshedAt: meta.refreshedAt };
   }
@@ -441,7 +501,7 @@ export async function refreshTokenIfDue(rawEnv, fetchImpl = fetch) {
   const nextMeta = { ...meta, mode: 'ig', tokenType: 'instagram_login', exp: expMs, refreshedAt: nowIso() };
   if (rawEnv.NTS_KV) await rawEnv.NTS_KV.put('ig/meta', JSON.stringify(nextMeta));
   await ops.log(rawEnv, 'system', `IG Reels Autopilot refreshed Instagram token (expires ${new Date(expMs).toISOString().slice(0, 10)})`);
-  return { refreshed: true, expiresAt: new Date(expMs).toISOString() };
+  return { refreshed: true, tokenType: 'instagram_login', expiresAt: new Date(expMs).toISOString() };
 }
 
 // ---------------- Stage & Publish State Machine ----------------
@@ -487,7 +547,7 @@ export async function stage(rawEnv, itemOrId, origin, fetchImpl = fetch) {
   return item;
 }
 
-export async function publish(rawEnv, itemOrId, origin, fetchImpl = fetch) {
+export async function publish(rawEnv, itemOrId, origin, fetchImpl = fetch, opts = {}) {
   if (await isInstagramPaused(rawEnv)) throw new HttpError(409, 'Instagram channel is paused (pause:instagram=true).');
   const list = await getQueue(rawEnv);
   const id = typeof itemOrId === 'string' ? itemOrId : itemOrId?.id;
@@ -523,8 +583,19 @@ export async function publish(rawEnv, itemOrId, origin, fetchImpl = fetch) {
     return { action: 'published', item };
   }
 
-  const st = await igFetch(host, tok, `/${item.containerId}`, { params: { fields: 'status_code,status' } }, fetchImpl);
-  const code = String(st.status_code || '').toUpperCase();
+  let st = await igFetch(host, tok, `/${item.containerId}`, { params: { fields: 'status_code,status' } }, fetchImpl);
+  let code = String(st.status_code || '').toUpperCase();
+
+  if (code === 'IN_PROGRESS' && opts.pollUntilReady) {
+    const maxPolls = Number(opts.maxPolls ?? 5);
+    const delayMs = Number(opts.pollDelayMs ?? 3500);
+    const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+    for (let p = 0; p < maxPolls && code === 'IN_PROGRESS'; p++) {
+      await sleep(delayMs);
+      st = await igFetch(host, tok, `/${item.containerId}`, { params: { fields: 'status_code,status' } }, fetchImpl);
+      code = String(st.status_code || '').toUpperCase();
+    }
+  }
 
   if (code === 'FINISHED') {
     const idemKey = `idem:ig:${item.id}`;
@@ -598,25 +669,56 @@ export async function publish(rawEnv, itemOrId, origin, fetchImpl = fetch) {
   return { action: 'failed', item };
 }
 
-export async function publishNow(rawEnv, id, origin, fetchImpl = fetch) {
+export async function publishNow(rawEnv, id, origin, fetchImpl = fetch, opts = {}) {
   const list = await getQueue(rawEnv);
   const found = list.find((x) => x.id === id);
   if (!found) throw new HttpError(404, `IG Reel ${id} not found.`);
   if (found.status === 'published') return { action: 'already_published', item: found };
 
   let current = found;
-  if (!current.containerId || current.status === 'queued' || current.status === 'failed') {
-    if (current.status === 'failed') {
-      current = await updateItem(rawEnv, current.id, { status: 'queued' });
+  try {
+    if (!current.containerId || current.status === 'queued' || current.status === 'failed') {
+      if (current.status === 'failed') {
+        current = await updateItem(rawEnv, current.id, { status: 'queued' });
+      }
+      current = await stage(rawEnv, current.id, origin, fetchImpl);
     }
-    current = await stage(rawEnv, current.id, origin, fetchImpl);
+    return await publish(rawEnv, current.id, origin, fetchImpl, {
+      pollUntilReady: opts.pollUntilReady ?? true,
+      maxPolls: opts.maxPolls,
+      pollDelayMs: opts.pollDelayMs,
+      sleep: opts.sleep,
+    });
+  } catch (err) {
+    await notifyOutcome(rawEnv, { ...current, lastError: err.message }, 'Publish Failed', '', fetchImpl).catch(() => {});
+    throw err;
   }
-  return publish(rawEnv, current.id, origin, fetchImpl);
 }
 
-// ---------------- Hourly Scheduled Autopilot ----------------
+// ---------------- Slot Math & Hourly Scheduled Autopilot ----------------
 
-export async function scheduled(rawEnv, fetchImpl = fetch) {
+function istDateKey(utcMs) {
+  const di = new Date(utcMs + IST_OFFSET_MS);
+  return `${di.getUTCFullYear()}-${String(di.getUTCMonth() + 1).padStart(2, '0')}-${String(di.getUTCDate()).padStart(2, '0')}`;
+}
+
+export function nextFreeSlotForItem(item, usedDates, nowMs = Date.now()) {
+  const targetHour = isSqlItem(item) ? 20 : 19;
+  for (let offset = 0; offset < 120; offset++) {
+    const cand = new Date(nowMs + offset * 86400_000 + IST_OFFSET_MS);
+    const dow = cand.getUTCDay();
+    if (dow < 1 || dow > 4) continue; // Mon-Thu only
+    const dateStr = `${cand.getUTCFullYear()}-${String(cand.getUTCMonth() + 1).padStart(2, '0')}-${String(cand.getUTCDate()).padStart(2, '0')}`;
+    if (usedDates.has(dateStr)) continue;
+    const utcMs = Date.UTC(cand.getUTCFullYear(), cand.getUTCMonth(), cand.getUTCDate(), targetHour, 35, 0) - IST_OFFSET_MS;
+    if (utcMs <= nowMs - PUBLISH_EARLY_GRACE_MS) continue;
+    usedDates.add(dateStr);
+    return new Date(utcMs).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  }
+  return new Date(nowMs + 7 * 86400_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+export async function scheduled(rawEnv, fetchImpl = fetch, { nowMs = Date.now() } = {}) {
   if (!rawEnv.NTS_KV) return { skipped: true, reason: 'no_kv' };
   const opsState = await ops.getOps(rawEnv);
   if (opsState.paused || (await isInstagramPaused(rawEnv))) {
@@ -632,13 +734,43 @@ export async function scheduled(rawEnv, fetchImpl = fetch) {
     await ops.log(rawEnv, 'error', `IG token refresh warning: ${err.message}`);
   }
 
-  const now = Date.now();
+  const now = nowMs;
   const queue = await getQueue(rawEnv);
+  const rescheduled = [];
   const staged = [];
   const published = [];
   const errors = [];
 
-  // 1. Stage queued items whose publishAtUTC is within the next 65 minutes
+  // 0. Advance any missed/late queued/container_created items (>90m past slot) to next free Mon-Thu slot
+  const activeDates = new Set();
+  for (const x of queue) {
+    if (!['published', 'queued', 'container_created'].includes(x.status)) continue;
+    const ms = Date.parse(x.publishAtUTC || '');
+    if (Number.isNaN(ms)) continue;
+    if (x.status === 'published' || ms >= now - MISSED_SLOT_GRACE_MS) {
+      activeDates.add(istDateKey(ms));
+    }
+  }
+  let queueDirty = false;
+  for (const item of queue) {
+    if (item.status !== 'queued' && item.status !== 'container_created') continue;
+    const dueMs = Date.parse(item.publishAtUTC || '');
+    if (!Number.isNaN(dueMs) && now - dueMs <= MISSED_SLOT_GRACE_MS) continue;
+    item.publishAtUTC = nextFreeSlotForItem(item, activeDates, now);
+    if (item.status === 'container_created') {
+      item.status = 'queued';
+      item.containerId = null;
+    }
+    item.updatedAt = nowIso();
+    rescheduled.push({ id: item.id, publishAtUTC: item.publishAtUTC });
+    queueDirty = true;
+  }
+  if (queueDirty) {
+    await saveQueue(rawEnv, queue);
+    await ops.log(rawEnv, 'instagram', `IG Reels auto-rescheduled ${rescheduled.length} missed slot(s) to next free Mon-Thu slots`);
+  }
+
+  // 1. Stage queued items whose publishAtUTC is within ~1 hour (65 minutes) before the slot
   for (const item of queue) {
     if (item.status !== 'queued') continue;
     const dueMs = Date.parse(item.publishAtUTC || '');
@@ -652,14 +784,14 @@ export async function scheduled(rawEnv, fetchImpl = fetch) {
     }
   }
 
-  // 2. Publish container_created items whose publishAtUTC <= now (max 2 per run)
+  // 2. Publish container_created items whose slot arrived (max 2 per run)
   const freshQueue = await getQueue(rawEnv);
   let publishCount = 0;
   for (const item of freshQueue) {
     if (publishCount >= MAX_PUBLISHES_PER_RUN) break;
     if (item.status !== 'container_created') continue;
     const dueMs = Date.parse(item.publishAtUTC || '');
-    if (Number.isNaN(dueMs) || dueMs > now) continue;
+    if (Number.isNaN(dueMs) || dueMs > now + PUBLISH_EARLY_GRACE_MS) continue;
     try {
       const res = await publish(rawEnv, item.id, origin, fetchImpl);
       published.push({ id: item.id, action: res.action });
@@ -670,7 +802,7 @@ export async function scheduled(rawEnv, fetchImpl = fetch) {
     }
   }
 
-  return { ok: true, staged, published, errors };
+  return { ok: true, rescheduled, staged, published, errors };
 }
 
 async function updateFailure(rawEnv, id, message, fetchImpl) {
@@ -700,9 +832,13 @@ export async function checkToken(rawEnv, origin, fetchImpl = fetch) {
   let igLiveOk = false;
   let igUsername = meta?.username || null;
   let igError = null;
+  let permissions = null;
+  let fbPageLinked = null;
+  let debugExpAt = meta?.exp ? new Date(meta.exp).toISOString() : null;
+
   if (tok) {
     try {
-      const host = tokenType === 'facebook_graph' ? FB_GRAPH_HOST : IG_GRAPH_HOST;
+      const host = tokenType === 'facebook_graph' ? FB_GRAPH_API : IG_GRAPH_HOST;
       const path = tokenType === 'facebook_graph' ? `/${igUserId}` : '/me';
       const fields = tokenType === 'facebook_graph' ? 'id,username' : 'user_id,username';
       const d = await igFetch(host, tok, path, { params: { fields } }, fetchImpl);
@@ -711,12 +847,31 @@ export async function checkToken(rawEnv, origin, fetchImpl = fetch) {
     } catch (err) {
       igError = err.message;
     }
+
+    if (tokenType === 'facebook_graph') {
+      if (env.IG_APP_ID && env.IG_APP_SECRET) {
+        const dbg = await igFetch(FB_GRAPH_API, `${env.IG_APP_ID}|${env.IG_APP_SECRET}`, '/debug_token', { params: { input_token: tok } }, fetchImpl).catch(() => null);
+        if (dbg?.data) {
+          permissions = {
+            isValid: Boolean(dbg.data.is_valid),
+            scopes: dbg.data.scopes || [],
+            hasContentPublish: Boolean((dbg.data.scopes || []).some((s) => /instagram_(?:business_)?content_publish/.test(s))),
+          };
+          if (dbg.data.expires_at) debugExpAt = new Date(Number(dbg.data.expires_at) * 1000).toISOString();
+        }
+      }
+      const pages = await igFetch(FB_GRAPH_API, tok, '/me/accounts', { params: { fields: 'id,name,instagram_business_account{id,username}' } }, fetchImpl).catch(() => null);
+      if (pages?.data) {
+        const linked = pages.data.find((p) => p.instagram_business_account?.id === igUserId) || pages.data.find((p) => p.instagram_business_account);
+        fbPageLinked = linked ? { pageId: linked.id, pageName: linked.name, igId: linked.instagram_business_account.id, igUsername: linked.instagram_business_account.username } : false;
+      }
+    }
   }
 
   const queue = await getQueue(rawEnv);
-  let proxyTest = { tested: false, ok: false, note: 'Queue is empty or signing/Drive key missing' };
+  let proxyTest = { tested: false, ok: false, note: 'Queue is empty or REELS_SIGNING_KEY missing' };
   const sample = queue[0];
-  if (sample && env.REELS_SIGNING_KEY && env.GDRIVE_API_KEY) {
+  if (sample && env.REELS_SIGNING_KEY) {
     const base = String(origin || publicBase(env) || DEFAULT_PUBLIC_ORIGIN).replace(/\/+$/, '');
     const { videoUrl } = await buildSignedProxyUrls(rawEnv, sample, base);
     try {
@@ -745,7 +900,9 @@ export async function checkToken(rawEnv, origin, fetchImpl = fetch) {
     igUsername,
     igLiveOk,
     igError,
-    expiresAt: meta?.exp ? new Date(meta.exp).toISOString() : null,
+    permissions,
+    fbPageLinked,
+    expiresAt: debugExpAt,
     refreshedAt: meta?.refreshedAt || null,
     gdriveKeyConfigured: Boolean(env.GDRIVE_API_KEY),
     signingKeyConfigured: Boolean(env.REELS_SIGNING_KEY),
@@ -757,61 +914,46 @@ export async function checkToken(rawEnv, origin, fetchImpl = fetch) {
 
 /**
  * Task 3 queue slot helper:
- * - If queue #01 (or any missed item) missed today's 19:35 IST slot:
- *   - If IG token is live before 22:00 IST today -> schedule #01 immediately.
- *   - Otherwise -> move #01 to Tue 08 Dec 19:35 IST (next Mon-Thu slot) and shift #02..#N by one Mon-Thu slot.
+ * - Resets failed items to queued and places unposted items into consecutive free Mon-Thu slots
+ *   (19:35 IST AI / 20:35 IST SQL) with no same-day collisions.
  */
 export async function rescheduleMissedAndShiftQueue(rawEnv, { igLive = false, nowMs = Date.now() } = {}) {
   const queue = await getQueue(rawEnv);
   const d = new Date(nowMs + IST_OFFSET_MS);
   const istHour = d.getUTCHours();
-  const todayDateStr = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+  const todayDateStr = istDateKey(nowMs);
 
   const usedDates = new Set(
     queue.filter((x) => x.status === 'published').map((x) => {
       const m = Date.parse(x.publishAtUTC || '');
-      if (Number.isNaN(m)) return '';
-      const di = new Date(m + IST_OFFSET_MS);
-      return `${di.getUTCFullYear()}-${String(di.getUTCMonth() + 1).padStart(2, '0')}-${String(di.getUTCDate()).padStart(2, '0')}`;
-    })
+      return Number.isNaN(m) ? '' : istDateKey(m);
+    }).filter(Boolean)
   );
 
-  let cursorOffset = igLive && istHour < 22 ? 0 : 1;
   let shifted = 0;
   for (let i = 0; i < queue.length; i++) {
     const item = queue[i];
     if (item.status === 'published') continue;
-    const isSql = /\bsql\b|null|window|dedup|growth|running total/i.test(`${item.title} ${item.caption}`);
-    const targetHour = isSql ? 20 : 19;
 
     if (item.order === 1 && igLive && istHour < 22) {
       item.publishAtUTC = new Date(nowMs).toISOString().replace(/\.\d{3}Z$/, 'Z');
       item.status = item.status === 'failed' ? 'queued' : item.status;
+      item.attempts = item.status === 'queued' ? 0 : item.attempts;
       item.lastError = null;
       usedDates.add(todayDateStr);
       shifted++;
       continue;
     }
 
-    while (cursorOffset < 120) {
-      const cand = new Date(nowMs + cursorOffset * 86400_000 + IST_OFFSET_MS);
-      cursorOffset += 1;
-      const dow = cand.getUTCDay();
-      if (dow < 1 || dow > 4) continue; // Mon-Thu only
-      const dateStr = `${cand.getUTCFullYear()}-${String(cand.getUTCMonth() + 1).padStart(2, '0')}-${String(cand.getUTCDate()).padStart(2, '0')}`;
-      if (dateStr === todayDateStr && istHour >= 22) continue;
-      if (usedDates.has(dateStr)) continue;
-      usedDates.add(dateStr);
-      const utcMs = Date.UTC(cand.getUTCFullYear(), cand.getUTCMonth(), cand.getUTCDate(), targetHour, 35, 0) - IST_OFFSET_MS;
-      item.publishAtUTC = new Date(utcMs).toISOString().replace(/\.\d{3}Z$/, 'Z');
-      if (item.status === 'failed') {
-        item.status = 'queued';
-        item.attempts = 0;
-        item.lastError = null;
-      }
-      shifted++;
-      break;
+    item.publishAtUTC = nextFreeSlotForItem(item, usedDates, nowMs);
+    if (item.status === 'failed' || item.status === 'container_created') {
+      item.status = 'queued';
+      item.attempts = 0;
+      item.containerId = null;
+      item.lastError = null;
     }
+    item.updatedAt = nowIso();
+    shifted++;
   }
   await saveQueue(rawEnv, queue);
   return { ok: true, shifted, queue };

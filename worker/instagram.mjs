@@ -118,26 +118,53 @@ export async function callback(rawEnv, url, fetchImpl = fetch) {
   return page('Instagram connected', `Signed in as <b>@${clean(me.username)}</b>. The token renews itself automatically.`, true);
 }
 
-/** Unified login: code → system-user token (never expires) → the Instagram account it was given. */
+/** Unified login: code → exchange to 60-day long-lived user token (or keep non-expiring system token) → inspect scopes & account. */
 async function callbackUnified(rawEnv, env, url, code, fetchImpl) {
-  const t = await fetchImpl(`${FB}/oauth/access_token?${new URLSearchParams({ client_id: env.IG_APP_ID, client_secret: env.IG_APP_SECRET, redirect_uri: redirectUri(url.origin), code })}`)
+  const t = await fetchImpl(`${FB}/v21.0/oauth/access_token?${new URLSearchParams({ client_id: env.IG_APP_ID, client_secret: env.IG_APP_SECRET, redirect_uri: redirectUri(url.origin), code })}`)
     .then((x) => x.json())
     .catch(() => ({}));
   if (!t.access_token) return page('Instagram sign-in failed', clean(t.error?.message || 'Could not get an access token.'), false);
-  const tok = t.access_token;
+  let tok = t.access_token;
+  let expiresIn = t.expires_in ? Number(t.expires_in) : null;
+
+  // Exchange short-lived Facebook User tokens for a 60-day long-lived token when supported
+  if (env.IG_APP_ID && env.IG_APP_SECRET && (!expiresIn || expiresIn < 45 * 86400)) {
+    const ex = await fetchImpl(`${FB}/v21.0/oauth/access_token?${new URLSearchParams({
+      grant_type: 'fb_exchange_token',
+      client_id: env.IG_APP_ID,
+      client_secret: env.IG_APP_SECRET,
+      fb_exchange_token: tok,
+    })}`).then((x) => x.json()).catch(() => ({}));
+    if (ex.access_token) {
+      tok = ex.access_token;
+      if (ex.expires_in) expiresIn = Number(ex.expires_in);
+    }
+  }
+
   const why = [];
+  let dbg = null;
+  if (env.IG_APP_ID && env.IG_APP_SECRET) {
+    dbg = await call(`${env.IG_APP_ID}|${env.IG_APP_SECRET}`, '/v21.0/debug_token', { input_token: tok }, {}, fetchImpl, FB).catch(() => null);
+    if (!expiresIn && dbg?.data?.expires_at) {
+      const rem = dbg.data.expires_at - Math.floor(Date.now() / 1000);
+      if (rem > 0) expiresIn = rem;
+    }
+  }
+
   // The account id is known up front (IG_USER_ID); otherwise ask Meta. The sign-in is kept either way.
-  let ig = env.IG_USER_ID ? await call(tok, `/${env.IG_USER_ID}`, { fields: 'id,username' }, {}, fetchImpl, FB).catch((e) => (why.push(e.message), { id: env.IG_USER_ID, username: null })) : null;
+  let ig = env.IG_USER_ID ? await call(tok, `/v21.0/${env.IG_USER_ID}`, { fields: 'id,username' }, {}, fetchImpl, FB).catch((e) => (why.push(e.message), { id: env.IG_USER_ID, username: null })) : null;
   if (!ig) ig = await findAccount(tok, fetchImpl, `${env.IG_APP_ID}|${env.IG_APP_SECRET}`, why);
+  const expMs = expiresIn ? Date.now() + expiresIn * 1000 : null;
+  const scopes = dbg?.data?.scopes || [];
   if (!ig) {
     await store.saveSetting(rawEnv, { name: 'IG_ACCESS_TOKEN', value: tok });
-    await rawEnv.NTS_KV.put('ig/meta', JSON.stringify({ mode: 'fb', id: null, username: null, refreshedAt: nowIso() }));
+    await rawEnv.NTS_KV.put('ig/meta', JSON.stringify({ mode: 'fb', id: null, username: null, exp: expMs, scopes, refreshedAt: nowIso() }));
     return page('Instagram: account id needed', `Signed in and saved. Add IG_USER_ID in Settings (Meta Business Suite → Instagram accounts → ID); no need to connect again.<br><small style="opacity:.6">${clean(why.join(' · ')).slice(0, 600)}</small>`, false);
   }
   await store.saveSetting(rawEnv, { name: 'IG_ACCESS_TOKEN', value: tok });
-  await rawEnv.NTS_KV.put('ig/meta', JSON.stringify({ mode: 'fb', id: ig.id, username: ig.username || null, exp: t.expires_in ? Date.now() + Number(t.expires_in) * 1000 : null, refreshedAt: nowIso() }));
+  await rawEnv.NTS_KV.put('ig/meta', JSON.stringify({ mode: 'fb', id: ig.id, username: ig.username || null, exp: expMs, scopes, refreshedAt: nowIso() }));
   await ops.log(rawEnv, 'system', `Instagram connected: @${ig.username || ig.id}`, { url: ig.username ? `https://www.instagram.com/${ig.username}/` : undefined });
-  return page('Instagram connected', `Signed in as <b>@${clean(ig.username || ig.id)}</b>. This sign-in does not expire.`, true);
+  return page('Instagram connected', `Signed in as <b>@${clean(ig.username || ig.id)}</b>.${expMs ? ` 60-day token expires ${new Date(expMs).toISOString().slice(0, 10)} (auto-renews).` : ' This sign-in does not expire.'}`, true);
 }
 
 /** The Instagram account a unified-login token can act on. The token's own grant (debug_token →
@@ -173,14 +200,40 @@ export async function disconnect(rawEnv) {
   return { connected: false };
 }
 
-/** Cron: renew the 60-day Instagram Login token every 7 days. Alerts Telegram ONLY if refresh fails. */
+/** Cron: renew the 60-day Instagram Login (or expiring Facebook 60-day) token every 7 days. Alerts Telegram ONLY if refresh fails. */
 export async function refresh(rawEnv, fetchImpl = fetch) {
   const env = await store.withSettings(rawEnv);
   if (!env.IG_ACCESS_TOKEN || !rawEnv.NTS_KV) return null;
   const meta = (await rawEnv.NTS_KV.get('ig/meta', 'json')) || {};
   const det = detectIgHost(env.IG_ACCESS_TOKEN, meta);
-  if (det.mode === 'fb') return null; // system-user token: nothing to refresh
   if (meta.refreshedAt && Date.now() - Date.parse(meta.refreshedAt) < REFRESH_EVERY_MS) return null;
+  if (det.mode === 'fb') {
+    // System-user tokens (meta.exp === null) never expire; expiring 60-day EAA user tokens can be exchanged via fb_exchange_token.
+    if (!meta.exp || !env.IG_APP_ID || !env.IG_APP_SECRET) return null;
+    try {
+      const r = await call(env.IG_ACCESS_TOKEN, '/v21.0/oauth/access_token', {
+        grant_type: 'fb_exchange_token',
+        client_id: env.IG_APP_ID,
+        client_secret: env.IG_APP_SECRET,
+        fb_exchange_token: env.IG_ACCESS_TOKEN,
+      }, {}, fetchImpl, FB);
+      if (r.access_token) {
+        await store.saveSetting(rawEnv, { name: 'IG_ACCESS_TOKEN', value: r.access_token });
+        await rawEnv.NTS_KV.put('ig/meta', JSON.stringify({
+          ...meta,
+          mode: 'fb',
+          exp: r.expires_in ? Date.now() + Number(r.expires_in) * 1000 : Date.now() + 60 * 86400_000,
+          refreshedAt: nowIso(),
+        }));
+        return true;
+      }
+      return null;
+    } catch (err) {
+      await ops.log(rawEnv, 'error', `Instagram FB 60-day token refresh failed: ${err.message}`);
+      await sendNotice(env, `*SAMANVAYA Alert — Instagram Token Refresh Failed*\n${err.message}\nReconnect Instagram or paste a fresh token in /dev Settings.`, fetchImpl);
+      throw err;
+    }
+  }
   try {
     const r = await call(env.IG_ACCESS_TOKEN, '/refresh_access_token', { grant_type: 'ig_refresh_token' }, {}, fetchImpl, G);
     await remember(rawEnv, r.access_token, r.expires_in, fetchImpl);

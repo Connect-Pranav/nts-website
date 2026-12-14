@@ -489,16 +489,28 @@ export async function syncLiveStateToJobs(rawEnv) {
   const seen = new Set(idx.map((x) => x.id));
 
   for (const r of igQueue) {
+    const desiredState = r.status === 'published' && r.permalink ? 'VERIFIED' : r.status === 'failed' ? 'FAILED' : 'SCHEDULED';
     if (seen.has(r.id)) {
-      // Keep status synchronized if IG Reels direct action updated it
       const existing = idx.find((x) => x.id === r.id);
-      if (r.status === 'published' && r.permalink && existing && existing.state !== 'VERIFIED') {
+      const needsSync =
+        existing &&
+        (existing.state !== desiredState ||
+          existing.publishAtUTC !== r.publishAtUTC ||
+          (existing.permalink || null) !== (r.permalink || null) ||
+          (existing.lastError || null) !== (r.lastError || null));
+      if (needsSync) {
         const full = (await getJob(rawEnv, existing.key)) || { id: r.id, key: existing.key, istDate: today, pipeline: 'ig', channel: 'instagram', title: r.title };
-        await putJob(rawEnv, { ...full, state: 'VERIFIED', permalink: r.permalink, proof: { permalink: r.permalink, mediaId: r.mediaId, containerId: r.containerId }, publishAtUTC: r.publishAtUTC });
+        await putJob(rawEnv, {
+          ...full,
+          state: desiredState,
+          permalink: r.permalink || null,
+          proof: r.permalink ? { permalink: r.permalink, mediaId: r.mediaId, containerId: r.containerId } : null,
+          publishAtUTC: r.publishAtUTC,
+          lastError: r.lastError || null,
+        });
       }
       continue;
     }
-    const state = r.status === 'published' && r.permalink ? 'VERIFIED' : r.status === 'failed' ? 'FAILED' : 'SCHEDULED';
     await putJob(rawEnv, {
       id: r.id,
       istDate: today,
@@ -509,7 +521,7 @@ export async function syncLiveStateToJobs(rawEnv) {
       driveFileId: r.driveFileId,
       publishAtUTC: r.publishAtUTC,
       caption: r.caption,
-      state,
+      state: desiredState,
       permalink: r.permalink || null,
       proof: r.permalink ? { permalink: r.permalink, mediaId: r.mediaId, containerId: r.containerId } : null,
       lastError: r.lastError || null,
@@ -771,9 +783,9 @@ export async function runHourlyTick(rawEnv, { nowMs = Date.now(), origin = DEFAU
   // 2. Token upkeep (IG 7d refresh alert on fail; LI 50/55/58d watchdog)
   await igReels.refreshTokenIfDue(rawEnv, fetchImpl).catch(() => {});
 
-  // 3. Re-check waiting Drive files (within 48h window) & advance SAMANVAYA state machine jobs (1 step per job, bounded)
+  // 3. Advance non-IG SAMANVAYA state machine jobs (IG Reels is run exclusively by igReels.scheduled below to avoid duplicate publishes)
   const idx = await syncLiveStateToJobs(rawEnv);
-  const actionable = idx.filter((j) => !['VERIFIED', 'CANCELLED', 'FAILED'].includes(j.state)).slice(0, 4);
+  const actionable = idx.filter((j) => j.pipeline !== 'ig' && !['VERIFIED', 'CANCELLED', 'FAILED'].includes(j.state)).slice(0, 4);
   for (const row of actionable) {
     const stepRes = await advanceJobOneStep(rawEnv, row.key, origin, fetchImpl);
     out.actions.push({ jobId: row.id, result: stepRes.advanced ? stepRes.job.state : stepRes.reason || stepRes.error || 'ok' });

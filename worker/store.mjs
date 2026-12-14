@@ -130,7 +130,7 @@ export async function saveSetting(env, body) {
         tokenType: isFb ? 'facebook_graph' : 'instagram_login',
         host: isFb ? 'https://graph.facebook.com' : 'https://graph.instagram.com',
         refreshedAt: nowIso(),
-        exp: isFb ? null : Date.now() + 60 * 86400_000,
+        exp: isFb ? existingMeta.exp ?? Date.now() + 60 * 86400_000 : Date.now() + 60 * 86400_000,
       })
     );
   }
@@ -144,19 +144,7 @@ export async function deleteSetting(env, name) {
   delete stored[name];
   await store.put('settings', JSON.stringify(stored));
   if (name === 'IG_ACCESS_TOKEN') {
-    const existingMeta = (await store.get('ig/meta', 'json')) || {};
-    const isFb = value.startsWith('EAA');
-    await store.put(
-      'ig/meta',
-      JSON.stringify({
-        ...existingMeta,
-        mode: isFb ? 'fb' : 'ig',
-        tokenType: isFb ? 'facebook_graph' : 'instagram_login',
-        host: isFb ? 'https://graph.facebook.com' : 'https://graph.instagram.com',
-        refreshedAt: nowIso(),
-        exp: isFb ? null : Date.now() + 60 * 86400_000,
-      })
-    );
+    await store.delete('ig/meta').catch(() => {});
   }
   return listSettings(env);
 }

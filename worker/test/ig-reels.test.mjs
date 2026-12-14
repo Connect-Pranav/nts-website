@@ -274,3 +274,76 @@ test('IG Reels: site.mjs routes public proxy paths before SPA fallback', async (
   const res = await site.fetch(new Request('https://nts.test/api/public/reel/reel_01.mp4'), env, {});
   assert.equal(res.status, 403); // Hit proxy route, not SPA 'spa' 200
 });
+
+test('IG Reels: proxy falls back to public Drive download without GDRIVE_API_KEY and rejects HTML', async () => {
+  const env = makeEnv({ GDRIVE_API_KEY: undefined });
+  await igReels.addItem(env, {
+    id: 'reel_pub',
+    order: 1,
+    title: 'Public Drive Test',
+    youtubeId: 'vQb105ZeyS0',
+    driveFileId: 'drv_public_1',
+    coverFileId: 'cov_public_1',
+    caption: 'Test #ai',
+    publishAtUTC: '2026-12-15T14:05:00Z',
+  });
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  const sig = await igReels.signPayload(env.REELS_SIGNING_KEY, 'reel_pub', exp);
+  const proxyUrl = new URL(`https://nts.test/api/public/reel/reel_pub.mp4?exp=${exp}&sig=${sig}`);
+
+  const calls = [];
+  const mockFetch = async (u, init) => {
+    calls.push({ url: String(u), method: init.method, headers: init.headers });
+    return new Response(new Uint8Array([0, 0, 0, 32]), {
+      status: 206,
+      headers: { 'content-type': 'video/mp4', 'content-length': '4', 'content-range': 'bytes 0-3/500' },
+    });
+  };
+  const res = await igReels.handleProxy(env, new Request(proxyUrl.toString(), { headers: { Range: 'bytes=0-3' } }), proxyUrl, 'video', 'reel_pub', mockFetch);
+  assert.equal(res.status, 206);
+  assert.equal(res.headers.get('content-type'), 'video/mp4');
+  assert.equal(res.headers.get('content-range'), 'bytes 0-3/500');
+  assert.ok(calls[0].url.includes('drive.google.com/uc?export=download&confirm=t&id=drv_public_1'));
+
+  const htmlFetch = async () => new Response('<html>quota</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+  const badRes = await igReels.handleProxy(env, new Request(proxyUrl.toString()), proxyUrl, 'video', 'reel_pub', htmlFetch);
+  assert.equal(badRes.status, 502);
+});
+
+test('IG Reels: publishNow polls IN_PROGRESS -> FINISHED and auto-reschedules missed slots', async () => {
+  const env = makeEnv();
+  const veryLate = new Date(Date.now() - 4 * 3600_000).toISOString();
+  await igReels.addItem(env, {
+    id: 'reel_poll',
+    order: 2,
+    title: 'SQL Pattern 1: Deduplication',
+    youtubeId: 'OCQj3ploPJQ',
+    driveFileId: 'drv_02',
+    coverFileId: 'cov_02',
+    caption: 'Test #sql',
+    publishAtUTC: veryLate,
+  });
+
+  // 1. Late item (>90m past slot) is rescheduled to a future Mon-Thu 20:35 IST slot rather than firing off-hour
+  const schedRun = await igReels.scheduled(env, async () => { throw new Error('Should not stage future slot'); });
+  assert.equal(schedRun.rescheduled.length, 1);
+  assert.ok(Date.parse(schedRun.rescheduled[0].publishAtUTC) > Date.now());
+
+  // 2. publishNow polls IN_PROGRESS -> FINISHED in one call
+  let pollCount = 0;
+  const pollFetch = async (u) => {
+    const s = String(u);
+    if (s.includes('/17841420276355296/media_publish')) return new Response(JSON.stringify({ id: 'm_poll' }));
+    if (s.includes('/17841420276355296/media')) return new Response(JSON.stringify({ id: 'c_poll' }));
+    if (s.includes('fields=status_code')) {
+      pollCount += 1;
+      return new Response(JSON.stringify({ status_code: pollCount < 2 ? 'IN_PROGRESS' : 'FINISHED' }));
+    }
+    if (s.includes('/m_poll')) return new Response(JSON.stringify({ permalink: 'https://www.instagram.com/reel/POLLOK/' }));
+    throw new Error('Unexpected ' + s);
+  };
+  const pubRes = await igReels.publishNow(env, 'reel_poll', 'https://nts.test', pollFetch, { pollDelayMs: 0, sleep: async () => {} });
+  assert.equal(pubRes.action, 'published');
+  assert.equal(pubRes.item.permalink, 'https://www.instagram.com/reel/POLLOK/');
+  assert.equal(pollCount, 2);
+});
